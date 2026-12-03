@@ -1,90 +1,134 @@
 ---
 name: yharuto-presentation-skill-for-slidev
-description: Generate Slidev decks (web-based, animated developer presentations built on Vite/Vue) using the same pastel-accent design system as the custom-marp-presentation skill — pastel top/bottom border accents, Noto Sans JP + Fira Code fonts, a bar-style header on every content slide, and a gradient underline on the title slide. Use this whenever the user asks for a Slidev deck, wants the Marp presentation design "in Slidev too" / "as a Slidev version" / "with animations", or wants an interactive/exportable presentation with this specific look — even if they don't spell out the design and just say something like "make this into a Slidev deck" or "same design but with slidev".
+description: Create or restyle Slidev presentations using yharuto's Sakura Mat & Washi Card design system — a calm, AI-slop-free two-layer passe-partout frame (pastel sakura outer mat with faint outer-margin petals, floating warm cream paper card, Shippori Mincho headings + Noto Sans JP body + Fira Code light code blocks) featuring the transparent uguisu-on-sakura-branch character in the bottom-right corner. Use this skill whenever the user asks for the sakura/washi Slidev template, mentions the sakura frame or uguisu/bird character, references yharuto-slide-template or "桜フレームのSlidev / 和紙カード / うぐいすキャラ / このテンプレートでSlidev", or wants to apply this sakura design to an existing Slidev deck. Do not use for Marp decks or requests explicitly asking for the older pastel-border Marp port style.
 ---
 
-# Custom Slidev Presentation Generator
+# Sakura Mat × Washi Card Slidev Presentation Skill
 
-Port of the `custom-marp-presentation` design system to Slidev. Use this when the user wants that same pastel-accent look but needs Slidev's features — click animations, live code, Vue components, presenter mode, PDF/PPTX export — that Marp can't do.
+Builds calm, editorial Japanese-ready Slidev presentations anchored by a two-layer passe-partout frame (soft pastel sakura mat + floating warm cream paper card) and the bundled uguisu-on-sakura-branch illustration in the bottom-right corner.
 
-## Why this isn't just "copy the Marp file"
+The aesthetic is intentionally restrained and free of decorative clichés ("AI slop"): rely on whitespace, typographic hierarchy, and clean native Markdown rather than colored accent bars, pill badges, highlighter stripes, or boxed comparison cards.
 
-Marp decks are one self-contained Markdown file: frontmatter + a `<style>` block + slides, and the `<style>` block automatically applies to every slide. Slidev decks are Vite/Vue **projects**. A `<style>` tag written inside `slides.md` is scoped to that single slide only (see the general `slidev` skill's `style-scoped` reference) — so an inline `<style>` block copied straight from the Marp version would only style the one slide it's written on, silently breaking the design everywhere else.
+For general Slidev syntax, animations (`v-click`, `magic-move`), Mermaid diagrams, or hosting options, pair this skill with the general `slidev` skill.
 
-The design has to live in **`styles/index.css`** at the project root, which Slidev loads globally across all slides. That's the one non-obvious step in this whole skill — everything else follows naturally once the CSS is in the right place.
+## Bundled Assets
 
-For Slidev syntax, CLI commands, and features beyond this design system, defer to the general `slidev` skill — this skill only covers the design port and where the design-specific files go.
+All visual building blocks live in this skill's `assets/` directory:
 
-## Setup
+| Asset | Destination in Slidev project | Purpose |
+| --- | --- | --- |
+| `assets/index.css` | `styles/index.css` | Global typography, layout safe areas, light Shiki code styling, tables, blockquotes |
+| `assets/global-bottom.vue` | `global-bottom.vue` | Sakura outer mat, faint outer-margin SVG petals, floating washi card, layout-aware character, bottom-left folio |
+| `assets/character.png` | `public/images/character.png` | Pre-cutout transparent RGBA illustration (819×387, opaque cream belly & petals, no halo) |
+| `assets/slides.md` | `slides.md` (optional starter) | Clean 6-slide reference deck demonstrating every supported layout |
 
-1. **Confirm a Slidev project exists.** Look for `slides.md` and a `package.json` with `slidev` as a dependency in the working directory. If there isn't one, scaffold it first (`pnpm create slidev`, or npm/yarn equivalent per the user's preference) before applying the design.
+## Setup Workflow
 
-2. **Install the global stylesheet.** Copy this skill's `assets/index.css` to `<project>/styles/index.css` (create the `styles/` directory if needed). This one file carries the entire visual design — borders, fonts, heading treatment, code blocks, the cover-slide gradient.
+### 1. Ensure a Slidev project exists
 
-3. **(Optional) Install the page counter.** Copy `assets/global-bottom.vue` to the project root as `global-bottom.vue`. This reproduces Marp's `paginate: true` — Slidev has no equivalent frontmatter flag, so it's done via a global layer component instead. Skip this if the user doesn't want page numbers.
+- **Existing project**: Keep existing `package.json` and deck content; back up or merge carefully if `styles/index.css` or `global-bottom.vue` already exists.
+- **New project**: Create a minimal project root with `package.json`, `.gitignore`, `styles/`, `public/images/`, `global-bottom.vue`, and `slides.md`. Keep it lean — avoid scaffolding unused demo components or generating an unrequested `README.md`.
 
-4. **Set the headmatter, combined with slide 1's own frontmatter.** This is the one Slidev-specific trap: the *first* `---...---` block in `slides.md` is both the deck-wide headmatter (`theme`, `fonts`, `title`, ...) **and** slide 1's per-slide frontmatter (`layout`, `class`, ...) at the same time — there is only one block, not two. Writing a second `---layout: cover---` block right after the headmatter creates an empty slide 1 followed by the real title slide as slide 2 (verified by actually running this — it's an easy mistake). Since slide 1 is always the title slide in this design, `layout: cover` and `class: cover` belong in this same block:
+Minimal `package.json` scripts and dependencies:
+
+```json
+{
+  "name": "my-slidev-deck",
+  "private": true,
+  "scripts": {
+    "dev": "slidev --open",
+    "build": "slidev build",
+    "export": "slidev export --per-slide"
+  },
+  "dependencies": {
+    "@slidev/cli": "^53.0.0",
+    "@slidev/theme-default": "^0.25.0",
+    "vue": "^3.5.0"
+  }
+}
+```
+
+Use `--per-slide` on `export` because `global-bottom.vue` adapts hero sizing and folio visibility from `$nav.currentLayout` / `currentPage` per slide. Install dependencies with `pnpm install` (or the user's preferred package manager).
+
+### 2. Copy the three required design files
+
+Copy all three bundled assets into their exact Slidev paths:
+
+1. `assets/index.css` → `<project>/styles/index.css`
+   - Why: `<style>` blocks inside `slides.md` are scoped to a single slide in Slidev. `styles/index.css` is automatically loaded globally across every slide.
+2. `assets/global-bottom.vue` → `<project>/global-bottom.vue`
+   - Why: Renders the frame behind transparent `.slidev-layout` slides with `pointer-events-none select-none` so links, text selection, and Monaco editors remain fully interactive. It resolves the character via `${import.meta.env.BASE_URL}images/character.png` so both `dev` and subpath static builds find it.
+3. `assets/character.png` → `<project>/public/images/character.png`
+   - Why: Slidev serves everything under `public/` at the site base URL. Never embed the unedited white-background JPG; always copy this verified transparent PNG.
+
+### 3. Configure the combined headmatter + cover slide in `slides.md`
+
+In Slidev, the **first** `--- ... ---` block serves as both deck-wide headmatter and Slide 1's frontmatter. Adding a second `--- layout: cover ---` block right after it produces an accidental blank Slide 1. Keep them in one single block:
 
 ```yaml
 ---
 theme: default
 colorSchema: light
+aspectRatio: 16/9
+canvasWidth: 1280
 fonts:
   sans: 'Noto Sans JP'
+  serif: 'Shippori Mincho'
   mono: 'Fira Code'
   provider: google
-title: <presentation title>
+title: プレゼンテーションタイトル
 layout: cover
 class: cover
 ---
-
-# プレゼンテーションタイトル
-
-サブタイトルや発表者名など
 ```
 
-`colorSchema: light` matters here: the design assumes a light background and dark headings, and pins Shiki (Slidev's code highlighter) to a light theme so code blocks don't end up with a dark Shiki background clashing with the light `pre`/`code` styling in `index.css`.
+Why each key matters:
+- `colorSchema: light`: Pins Shiki syntax highlighting to a light theme so code tokens harmonize with the `#FAF7F5` code surface instead of rendering dark boxes.
+- `canvasWidth: 1280`: Matches the calibrated mat widths, card radii, font sizes, and `118px` bottom safe area that keeps content clear of the bottom-right bird.
+- `title`: Displayed alongside the `02 / 06` folio on the bottom-left outer sakura mat of content slides (automatically hidden on `cover` and `end`).
+- `layout: cover` + `class: cover`: Activates the deeper gallery mat, centered-left title composition, and larger (`344px`) cover character framing.
 
-`class: cover` is set explicitly alongside `layout: cover` as a defensive measure — Slidev's built-in layouts expose their name as a class automatically (`.slidev-layout.cover`), which is what the CSS actually targets, but pinning it in frontmatter guarantees the design still applies even if that automatic behavior ever changes.
+## Writing Clean, AI-Slop-Free Slides
 
-## Slide patterns
+Write slides in **plain Markdown** and let `styles/index.css` handle hierarchy. Do **not** inject raw HTML wrapper `<div>` / `<span>` blocks or inline `<style>` overrides that reintroduce common decorative clichés:
 
-**Content slides** (everything after slide 1) — same heading convention as the Marp version: h1 is reserved for the cover slide, so every content slide uses `## ` for its bar-style header. No `layout:` key needed (`default` is Slidev's default), and each one gets its own `---` separator:
+- **No colored side bars** on code blocks or `h3` headings (`index.css` uses a uniform `1px solid #eae2df` border on code blocks and pure typography on `h3`).
+- **No decorative gradient bars** under `h1` or `h2` (`h2` uses a single crisp `1px` bottom hairline).
+- **No dot-prefixed uppercase pill badges** (e.g., `TECH TALK · 2026` pills) on cover or comparison slides.
+- **No highlighter-marker backgrounds** on `**bold**` text (use weight + deep ink only).
+- **No red-vs-green boxed SaaS comparison cards** or dashed footer callouts — use plain `two-cols` / `two-cols-header` with `###` headings and bullets; CSS already provides generous column padding and a whisper-subtle vertical divider.
+- **No chunky tinted callout boxes** for `blockquote` (CSS styles `>` as a calm `2px` left rule with transparent background).
 
-````md
----
+### Supported Layouts & Markdown Patterns
 
-## セクション見出し
+- **Cover (`layout: cover`, Slide 1)**:
+  - `# Main Title` (use `<br>` only when intentional Japanese line breaks improve balance)
+  - First paragraph = subtitle; second paragraph = presenter / date metadata (styled automatically via `.cover p + p`, no HTML classes needed).
+- **Standard content (`default`, no `layout:` needed)**:
+  - Reserve `#` for `cover`, `section`, `center`, and `end`; start content slides with `## Slide Heading`.
+  - Keep content concise (roughly 3–5 bullets or 3 bullets + ~12 lines of code) so nothing extends past the `118px` bottom safe area into the bottom-right character.
+  - If using `<Toc />`, add `title: "スライド名"` to content slide frontmatter so TOC nesting stays accurate despite `##` headings.
+- **Two columns (`layout: two-cols-header` or `layout: two-cols`)**:
+  - Use standard `::left::` and `::right::` slots with `###` headings and plain bullet lists. (`index.css` targets both `.two-cols` and Slidev's `.two-columns` class.)
+- **Section divider (`layout: section` or `layout: center`)**:
+  - `# Section Title` + optional single-sentence subtitle.
+- **Tables & Quotes**:
+  - Standard Markdown tables and `>` blockquotes render cleanly out of the box.
+- **Closing slide (`layout: end`)**:
+  - `# ご清聴ありがとうございました` + optional contact/Q&A line. `index.css` automatically overrides Slidev's default black/white `end` layout, and `global-bottom.vue` switches to the larger hero mat & bird framing while hiding the folio.
+- **Full-bleed slides (`layout: full` or `layout: none`)**:
+  - `global-bottom.vue` automatically hides the sakura mat, card, character, and folio, and `index.css` resets layout padding to `0` so edge-to-edge images, iframes, or live demos fill the canvas cleanly without positioning hacks.
 
-- 箇条書き1
-- 箇条書き2
-
----
-
-## コード例
-
-```ts
-const hello = 'world'
-```
-````
-
-If the deck uses `<Toc />` and clean nesting matters, add `title: "スライド名"` to a content slide's frontmatter — Slidev's ToC reads that instead of inferring from the h2, so nesting stays correct even though the visible heading is h2, not h1.
-
-## Layering on Slidev features
-
-The design only touches base HTML elements (`h1`–`h3`, `ul`/`ol`/`li`, `pre`/`code`, `strong`) plus the `.cover` layout, so Slidev's animation and component system works on top of it with no extra styling needed — `<v-click>`, `<v-clicks>`, Monaco code blocks, Mermaid diagrams, etc. all inherit the surrounding fonts/colors automatically. Consult the general `slidev` skill's references for how to use these.
+See `assets/slides.md` for a complete 6-slide example covering all of these patterns.
 
 ## Verification
 
-Per the user's standing instruction to check frontend UI changes in a browser before calling them done: run `pnpm run dev` and open `http://localhost:3030`, then check:
-- The cover slide shows the big left-aligned title, the thick pink top border, and the gradient bar at the bottom edge.
-- Content slides show the pink-underlined header bar pinned near the top, with body content starting below it (not overlapping).
-- Code blocks render with the light `#f8f9fa` background and pink left border — if Shiki is instead rendering a dark code background, double check `colorSchema: light` is set in the headmatter.
-- List markers are pink, `**bold**` text has a pink underline.
+Before wrapping up a generated deck:
 
-If padding or borders don't seem to apply at all, the active theme's own styles are likely winning the cascade — the `!important` flags already in `index.css` should cover this, but confirm the file actually landed at `<project>/styles/index.css` and not somewhere Slidev won't auto-load it.
-
-## Bundled files
-
-- `assets/index.css` — the full design system, copy to `<project>/styles/index.css`.
-- `assets/global-bottom.vue` — optional page-number footer, copy to `<project>/global-bottom.vue`.
+1. **Build check**: Run `pnpm run build` (or `npm run build`) and verify exit code `0`.
+2. **Live browser inspection**: Start `pnpm run dev` and inspect slides in a browser (16:9 / 1280×720):
+   - Zero console errors and zero 404s (confirm `/images/character.png` loads cleanly with no white box or halo).
+   - Code blocks render with a light Shiki theme and uniform `1px` border (no dark background, no colored left stripe).
+   - No text, bullets, tables, or code blocks overlap the bottom-right bird illustration.
+   - `cover` and `end` use the deeper mat and larger character with no folio; content slides display the bottom-left `NN / MM · title` folio cleanly.
+   - Watch for awkward 1–2 character Japanese orphan line wraps and tighten wording if needed.
