@@ -98,8 +98,12 @@
     },
     "primarySources": [
       {
-        "label": "ESLint Rule: no-inline-comments",
-        "url": "https://eslint.org/docs/latest/rules/no-inline-comments"
+        "label": "PEP 8: Comments",
+        "url": "https://peps.python.org/pep-0008/#comments"
+      },
+      {
+        "label": "Google TypeScript Style Guide: Comments and documentation",
+        "url": "https://google.github.io/styleguide/tsguide.html#comments-documentation"
       },
       {
         "label": "TypeScript Handbook: More on Functions",
@@ -233,8 +237,8 @@
         "url": "https://www.typescriptlang.org/docs/handbook/2/functions.html"
       },
       {
-        "label": "ESLint Rule: no-useless-call",
-        "url": "https://eslint.org/docs/latest/rules/no-useless-call"
+        "label": "Refactoring Catalog: Inline Function",
+        "url": "https://refactoring.com/catalog/inlineFunction.html"
       }
     ],
     "workedExample": {
@@ -360,12 +364,12 @@
     },
     "primarySources": [
       {
-        "label": "React Docs: Separating Events from Effects",
-        "url": "https://react.dev/learn/separating-events-from-effects"
+        "label": "Martin Fowler: Presentation Domain Data Layering",
+        "url": "https://martinfowler.com/bliki/PresentationDomainDataLayering.html"
       },
       {
-        "label": "Node.js Docs: Modules",
-        "url": "https://nodejs.org/api/esm.html"
+        "label": "Alistair Cockburn: Hexagonal Architecture",
+        "url": "https://alistair.cockburn.us/hexagonal-architecture/"
       }
     ],
     "workedExample": {
@@ -601,8 +605,8 @@
       "language": "typescript",
       "badTitle": "Bad: 原因を捨てた握り替え＋ドメイン層での HTTP 応答生成",
       "badCode": "export async function importBundle(db: DbClient, raw: unknown): Promise<Response> {\n  try {\n    const parsed = SessionBundleSchema.parse(raw);\n    await db.insertSession(parsed);\n    return Response.json({ ok: true });\n  } catch {\n    return Response.json({ error: \"failed\" }, { status: 500 });\n  }\n}",
-      "goodTitle": "Good: 型付きドメインエラーと cause 保持、HTTP 変換は境界層のみ",
-      "goodCode": "export class DomainConflictError extends Error {\n  readonly code = \"CONFLICT\";\n  constructor(message: string, options?: { cause?: unknown }) {\n    super(message, options);\n  }\n}\n\nexport async function importBundle(db: DbClient, bundle: SessionBundle): Promise<void> {\n  try {\n    await db.insertSession(bundle);\n  } catch (err) {\n    throw new DomainConflictError(`Session import failed: ${bundle.id}`, { cause: err });\n  }\n}"
+      "goodTitle": "Good: 一意制約違反だけを競合エラーに分類し、他は cause 付きで再送出",
+      "goodCode": "export class SessionConflictError extends Error {\n  readonly code = \"CONFLICT\";\n  constructor(message: string, options?: { cause?: unknown }) {\n    super(message, options);\n    this.name = \"SessionConflictError\";\n  }\n}\n\n// SQLite / D1 は一意制約違反をこの文言で報告する\nconst isUniqueViolation = (err: unknown): boolean =>\n  err instanceof Error && err.message.includes(\"UNIQUE constraint failed\");\n\nexport async function importBundle(db: DbClient, bundle: SessionBundle): Promise<void> {\n  try {\n    await db.insertSession(bundle);\n  } catch (err) {\n    if (isUniqueViolation(err)) {\n      throw new SessionConflictError(`Session already exists: ${bundle.id}`, { cause: err });\n    }\n    throw new Error(`Session import failed: ${bundle.id}`, { cause: err });\n  }\n}"
     },
     "signal": {
       "question": "この catch は元エラーの原因（cause）と種別を保持しているか？また HTTP ステータスや UI トースト等の表現責務が下位層へ漏れていないか？",
@@ -730,7 +734,7 @@
       "badTitle": "Bad: 外部入力の URL を検証せずサーバー側で直接 fetch",
       "badCode": "export async function fetchWebhookPreview(targetUrl: string): Promise<string> {\n  const res = await fetch(targetUrl, {\n    method: \"GET\",\n    redirect: \"follow\",\n  });\n  return await res.text();\n}",
       "goodTitle": "Good: スキーム・許可ホスト厳格検証とリダイレクト自動追従の禁止",
-      "goodCode": "const ALLOWED_HOSTS = new Set([\"localhost\", \"127.0.0.1\", \"::1\"]);\n\nexport async function pushToLocalWorkbench(targetUrl: string, body: string): Promise<Response> {\n  const parsed = new URL(targetUrl);\n  if (parsed.protocol !== \"http:\" || !ALLOWED_HOSTS.has(parsed.hostname)) {\n    throw new Error(`Disallowed workbench host: ${parsed.hostname}`);\n  }\n  return fetch(parsed.toString(), { method: \"POST\", body, redirect: \"manual\" });\n}"
+      "goodCode": "// URL.hostname は IPv6 を角括弧付き（\"[::1]\"）で返す\nconst ALLOWED_HOSTS = new Set([\"localhost\", \"127.0.0.1\", \"[::1]\"]);\n\nexport async function pushToLocalWorkbench(targetUrl: string, body: string): Promise<Response> {\n  const parsed = new URL(targetUrl);\n  if (parsed.protocol !== \"http:\" || !ALLOWED_HOSTS.has(parsed.hostname)) {\n    throw new Error(`Disallowed workbench host: ${parsed.hostname}`);\n  }\n  return fetch(parsed.toString(), { method: \"POST\", body, redirect: \"manual\" });\n}"
     },
     "signal": {
       "question": "サーバー側 HTTP 通信の URL は外部入力由来ではないか？プロトコル・ホスト許可リスト・プライベート IP 遮断・リダイレクト制御が揃っているか？",
@@ -860,7 +864,7 @@
       "badTitle": "Bad: shell=True の文字列組み立てと SQL 文字列結合",
       "badCode": "import subprocess\n\ndef run_git_diff(repo_dir: str, rev_range: str) -> str:\n    cmd = f\"git -C {repo_dir} diff {rev_range}\"\n    return subprocess.check_output(cmd, shell=True, text=True)",
       "goodTitle": "Good: shell=False の引数配列渡しと入力形式の厳格検証",
-      "goodCode": "import re\nimport subprocess\n\nREV_PATTERN = re.compile(r\"^[A-Za-z0-9._/~^-]+(\\.\\.[A-Za-z0-9._/~^-]+)?$\")\n\ndef run_git_diff(repo_dir: str, rev_range: str) -> str:\n    if not REV_PATTERN.fullmatch(rev_range):\n        raise ValueError(f\"Invalid git revision range: {rev_range}\")\n    result = subprocess.run(\n        [\"git\", \"-C\", repo_dir, \"diff\", \"--\", rev_range],\n        check=True, capture_output=True, text=True, shell=False,\n    )\n    return result.stdout"
+      "goodCode": "import re\nimport subprocess\n\n# 先頭の \"-\" を拒否し、--output=... 等のオプション注入を防ぐ\nREV_PATTERN = re.compile(r\"[A-Za-z0-9_./~^][A-Za-z0-9_./~^-]*\")\n\ndef run_git_diff(repo_dir: str, rev_range: str) -> str:\n    if not REV_PATTERN.fullmatch(rev_range):\n        raise ValueError(f\"Invalid git revision range: {rev_range}\")\n    # \"--\" より後ろはパス扱いになるため、範囲は必ず \"--\" の前に置く\n    result = subprocess.run(\n        [\"git\", \"-C\", repo_dir, \"diff\", rev_range, \"--\"],\n        check=True, capture_output=True, text=True, shell=False,\n    )\n    return result.stdout"
     },
     "signal": {
       "question": "外部入力が SQL・OS コマンド・生 HTML シンクへ到達していないか？パラメータバインド・引数配列（shell=False）・自動エスケープで命令とデータを分離しているか？",
@@ -910,10 +914,10 @@
           "step": 3,
           "focusLine": 4,
           "title": "オプション注入（--output=... 等）への防御も確認",
-          "note": "git のリビジョン指定でも `--` 区切りや正規表現許可リストがないと危険なフラグ注入を許す。"
+          "note": "git のリビジョン指定でも先頭 `-` を拒否しないと `--output=...` 等のフラグ注入を許す。`--` はリビジョンとパスの区切りなので、範囲は必ず `--` より前に置く（後ろに置くとパス扱いになり空の diff が返る）。"
         }
       ],
-      "fixPrompt": "L3-04（OSコマンドインジェクション）を修正してください。shell=True と f-string でのコマンド組み立てを廃止し、commit_range を許可文字正規表現で検証したうえで `subprocess.run([\"git\", \"-C\", str(repo), \"diff\", commit_range], shell=False, ...)` に置き換えてください。"
+      "fixPrompt": "L3-04（OSコマンドインジェクション）を修正してください。shell=True と f-string でのコマンド組み立てを廃止し、commit_range を先頭 `-` を拒否する許可文字正規表現で検証したうえで `subprocess.run([\"git\", \"-C\", str(repo), \"diff\", commit_range, \"--\"], shell=False, ...)` に置き換えてください。"
     }
   },
   {
@@ -949,8 +953,12 @@
         "url": "https://developer.mozilla.org/en-US/docs/Web/API/AbortController"
       },
       {
-        "label": "OWASP Transaction Authorization Cheat Sheet",
-        "url": "https://cheatsheetseries.owasp.org/cheatsheets/Transaction_Authorization_Cheat_Sheet.html"
+        "label": "PortSwigger Web Security Academy: Race conditions",
+        "url": "https://portswigger.net/web-security/race-conditions"
+      },
+      {
+        "label": "SQLite: changes()",
+        "url": "https://www.sqlite.org/c3ref/changes.html"
       }
     ],
     "workedExample": {
