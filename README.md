@@ -36,6 +36,7 @@ gh skill install yharuto0917/yharuto-agent-skills <skill-name>
 | スキル名 | 概要 | 同梱リソース |
 | :--- | :--- | :--- |
 | [`agent-handoff-elicitation`](./skills/agent-handoff-elicitation) | 別エージェント・別スレッドへの引き継ぎ時に、目的・未完了事項・判断理由・検証状況・次の一手を高密度に抽出するスキル | `evals/` |
+| [`ai-audit-coach`](./skills/ai-audit-coach) | AI Slop・設計・セキュリティ・テスト品質の20パターン図鑑、Python 監査コーチ CLI、ローカル Void TS 学習ワークベンチを組み合わせた実践トレーニングスキル | `atlas/`, `schemas/`, `samples/`, `scripts/`, `tests/`, `workbench/` |
 | [`ai-sdk`](./skills/ai-sdk) | Vercel AI SDK を用いたチャット UI・ストリーミング・構造化出力・Tool Calling・RAG・MCP 連携の実装ガイド | `references/` |
 | [`clipboardCopy`](./skills/clipboardCopy) | macOS の `pbcopy` と同梱スクリプトを使い、エスケープ問題を回避して安全にテキストやコード断片をコピーするスキル | `scripts/` (Py / Sh / JS), `evals/` |
 | [`commit-message`](./skills/commit-message) | `git diff` / `git status` から Conventional Commits・Semantic Commits・日本語慣習に沿ったコミットメッセージを生成するスキル | `references/` |
@@ -56,6 +57,7 @@ yharuto-agent-skills/
 ├── README.md
 └── skills/
     ├── agent-handoff-elicitation/
+    ├── ai-audit-coach/
     ├── ai-sdk/
     ├── clipboardCopy/
     ├── commit-message/

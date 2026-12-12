@@ -1,0 +1,24 @@
+{
+  "extends": "./.void/tsconfig.json",
+  "compilerOptions": {
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "jsx": "react-jsx",
+    "resolveJsonModule": true,
+    "skipLibCheck": true,
+    "noEmit": true
+  },
+  "include": [
+    "void.config.ts",
+    "vite.config.ts",
+    "shared/**/*.ts",
+    "db/**/*.ts",
+    "middleware/**/*.ts",
+    "routes/**/*.ts",
+    "routes/**/*.tsx",
+    "pages/**/*.ts",
+    "pages/**/*.tsx",
+    "tests/**/*.ts",
+    ".void/**/*.d.ts"
+  ]
+}

@@ -1,0 +1,633 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local.ai-audit-coach.internal/schemas/contract.json",
+  "title": "AI Audit Coach Shared Data Contract",
+  "description": "Formal JSON Schema (Draft 2020-12) defining PatternCard, SessionBundle, MasteryRecord, and API view contracts shared across the Pattern Atlas, Python CLI, and Void TS Audit Workbench.",
+  "type": "object",
+  "properties": {
+    "patterns": {
+      "$ref": "#/$defs/PatternAtlas"
+    },
+    "sessions": {
+      "$ref": "#/$defs/SessionBundleList"
+    },
+    "mastery": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/MasteryRecord"
+      }
+    }
+  },
+  "$defs": {
+    "PatternId": {
+      "type": "string",
+      "pattern": "^L[1-4]-0[1-6]$",
+      "description": "Canonical pattern identifier (L1-01..L1-05, L2-01..L2-05, L3-01..L3-06, L4-01..L4-04)."
+    },
+    "AuditLens": {
+      "type": "string",
+      "enum": ["slop", "architecture", "security", "testing"],
+      "description": "The 4 audit lenses mapped 1-to-1 with Levels 1 through 4."
+    },
+    "SessionMode": {
+      "type": "string",
+      "enum": ["learn", "guided", "dojo"],
+      "description": "Pedagogical training mode enforced by the Iron Rule mode gate."
+    },
+    "MasteryStage": {
+      "type": "string",
+      "enum": ["unseen", "learned", "guided_1", "guided_2", "mastered"],
+      "description": "Progressive mastery stage for a pattern."
+    },
+    "PrimarySource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["label", "url"],
+      "properties": {
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://"
+        }
+      }
+    },
+    "ThoughtTraceStep": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["step", "focusLine", "title", "note"],
+      "properties": {
+        "step": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "focusLine": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "note": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "PatternCard": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "level",
+        "lens",
+        "title",
+        "summary",
+        "why",
+        "contrast",
+        "signal",
+        "primarySources",
+        "workedExample"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/PatternId"
+        },
+        "level": {
+          "type": "integer",
+          "enum": [1, 2, 3, 4]
+        },
+        "lens": {
+          "$ref": "#/$defs/AuditLens"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1
+        },
+        "why": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["explanation", "mermaid"],
+          "properties": {
+            "explanation": {
+              "type": "string",
+              "minLength": 1
+            },
+            "mermaid": {
+              "type": "string",
+              "pattern": "^flowchart (LR|TD)\\n"
+            }
+          }
+        },
+        "contrast": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["language", "badTitle", "badCode", "goodTitle", "goodCode"],
+          "properties": {
+            "language": {
+              "type": "string",
+              "enum": ["typescript", "python"]
+            },
+            "badTitle": {
+              "type": "string",
+              "minLength": 1
+            },
+            "badCode": {
+              "type": "string",
+              "minLength": 1
+            },
+            "goodTitle": {
+              "type": "string",
+              "minLength": 1
+            },
+            "goodCode": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "signal": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["question", "diffTokens"],
+          "properties": {
+            "question": {
+              "type": "string",
+              "minLength": 1
+            },
+            "diffTokens": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        "primarySources": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/PrimarySource"
+          }
+        },
+        "workedExample": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["file", "diff", "thoughtTrace", "fixPrompt"],
+          "properties": {
+            "file": {
+              "type": "string",
+              "minLength": 1
+            },
+            "diff": {
+              "type": "string",
+              "minLength": 1
+            },
+            "thoughtTrace": {
+              "type": "array",
+              "minItems": 2,
+              "items": {
+                "$ref": "#/$defs/ThoughtTraceStep"
+              }
+            },
+            "fixPrompt": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "PatternAtlas": {
+      "type": "array",
+      "minItems": 20,
+      "maxItems": 20,
+      "items": {
+        "$ref": "#/$defs/PatternCard"
+      }
+    },
+    "DeterministicCheck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tool", "status", "summary"],
+      "properties": {
+        "tool": {
+          "type": "string",
+          "enum": ["typecheck", "linter", "test", "smell-scan"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["passed", "failed", "warning"]
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "LineRange": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["startLine", "endLine"],
+      "properties": {
+        "startLine": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "endLine": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "SessionFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "importance", "triageReason", "diff"],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "importance": {
+          "type": "string",
+          "enum": ["critical", "boilerplate"]
+        },
+        "triageReason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "diff": {
+          "type": "string",
+          "minLength": 1
+        },
+        "highlightRange": {
+          "$ref": "#/$defs/LineRange"
+        }
+      }
+    },
+    "LearnAnnotation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "line", "phase", "title", "body"],
+      "properties": {
+        "file": {
+          "type": "string",
+          "minLength": 1
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "phase": {
+          "type": "string",
+          "enum": ["open", "signal", "diagnosis", "fix"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "FixPreview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["promptTemplate", "afterCode"],
+      "properties": {
+        "promptTemplate": {
+          "type": "string",
+          "minLength": 1
+        },
+        "afterCode": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "GuidedHint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["level", "title", "body"],
+      "properties": {
+        "level": {
+          "type": "integer",
+          "enum": [1, 2, 3]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "GroundTruthFinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "patternId",
+        "file",
+        "startLine",
+        "endLine",
+        "explanation",
+        "fixSuggestion"
+      ],
+      "properties": {
+        "patternId": {
+          "$ref": "#/$defs/PatternId"
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1
+        },
+        "startLine": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "endLine": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "explanation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "fixSuggestion": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "SessionBundle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "featureTitle",
+        "summary",
+        "mode",
+        "dataflowMermaid",
+        "deterministicChecks",
+        "files",
+        "primaryPatternIds",
+        "candidatePatternIds",
+        "learnAnnotations",
+        "fixPreview",
+        "guidedHints",
+        "groundTruth"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "featureTitle": {
+          "type": "string",
+          "minLength": 1
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mode": {
+          "$ref": "#/$defs/SessionMode"
+        },
+        "dataflowMermaid": {
+          "type": "string",
+          "pattern": "^flowchart (LR|TD)\\n"
+        },
+        "deterministicChecks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DeterministicCheck"
+          }
+        },
+        "files": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/SessionFile"
+          }
+        },
+        "primaryPatternIds": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/PatternId"
+          }
+        },
+        "candidatePatternIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PatternId"
+          }
+        },
+        "learnAnnotations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LearnAnnotation"
+          }
+        },
+        "fixPreview": {
+          "$ref": "#/$defs/FixPreview"
+        },
+        "guidedHints": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": {
+            "$ref": "#/$defs/GuidedHint"
+          }
+        },
+        "groundTruth": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/GroundTruthFinding"
+          }
+        }
+      }
+    },
+    "SessionBundleList": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/SessionBundle"
+      }
+    },
+    "MasteryRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "patternId",
+        "stage",
+        "learnCompleted",
+        "guidedClears",
+        "dojoClears",
+        "dojoMisses",
+        "totalHintsUsed",
+        "intervalDays",
+        "nextReviewAt",
+        "updatedAt"
+      ],
+      "properties": {
+        "patternId": {
+          "$ref": "#/$defs/PatternId"
+        },
+        "stage": {
+          "$ref": "#/$defs/MasteryStage"
+        },
+        "learnCompleted": {
+          "type": "integer",
+          "enum": [0, 1]
+        },
+        "guidedClears": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "dojoClears": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "dojoMisses": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "totalHintsUsed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "intervalDays": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "nextReviewAt": {
+          "type": ["string", "null"],
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "PublicSessionDetail": {
+      "type": "object",
+      "description": "Mode-filtered SessionBundle view returned by GET /api/sessions/[id]. Redacts groundTruth, fixPreview, learnAnnotations, unrevealed guidedHints, and primaryPatternIds (in uncompleted dojo) to prevent network answer leakage.",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "featureTitle",
+        "summary",
+        "mode",
+        "status",
+        "unlockedHintLevel",
+        "dataflowMermaid",
+        "deterministicChecks",
+        "files",
+        "primaryPatternIds",
+        "candidatePatternIds",
+        "learnAnnotations",
+        "fixPreview",
+        "guidedHints",
+        "groundTruth"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "featureTitle": {
+          "type": "string",
+          "minLength": 1
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mode": {
+          "$ref": "#/$defs/SessionMode"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "in_progress", "completed"]
+        },
+        "unlockedHintLevel": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "dataflowMermaid": {
+          "type": "string",
+          "pattern": "^flowchart (LR|TD)\\n"
+        },
+        "deterministicChecks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DeterministicCheck"
+          }
+        },
+        "files": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/SessionFile"
+          }
+        },
+        "primaryPatternIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PatternId"
+          }
+        },
+        "candidatePatternIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PatternId"
+          }
+        },
+        "learnAnnotations": {
+          "type": ["array", "null"],
+          "items": {
+            "$ref": "#/$defs/LearnAnnotation"
+          }
+        },
+        "fixPreview": {
+          "oneOf": [
+            { "$ref": "#/$defs/FixPreview" },
+            { "type": "null" }
+          ]
+        },
+        "guidedHints": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+            "$ref": "#/$defs/GuidedHint"
+          }
+        },
+        "groundTruth": {
+          "type": ["array", "null"],
+          "items": {
+            "$ref": "#/$defs/GroundTruthFinding"
+          }
+        }
+      }
+    }
+  }
+}

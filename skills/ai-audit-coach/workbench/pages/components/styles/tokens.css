@@ -1,0 +1,93 @@
+/* Hallmark: editorial-workbench | tokens-first, zero-slop audit studio */
+/* critique: alabaster paper editorial workbench; semantic audit colors isolated to tokens; zero decorative gradients */
+
+:root {
+  /* Typography */
+  --font-sans: "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Yu Gothic UI", "BIZ UDPGothic", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+
+  /* Surfaces */
+  --surface-paper: #f7f6f2;
+  --surface-sheet: #fdfcf9;
+  --surface-recessed: #efede7;
+  --surface-code: #fbfaf7;
+  --surface-gutter: #f2f0ea;
+  --surface-hover: #f3f1eb;
+  --surface-disabled: #eae7df;
+  --surface-scrim: rgba(22, 24, 29, 0.45);
+
+  /* Ink */
+  --ink-primary: #16181d;
+  --ink-secondary: #434854;
+  --ink-muted: #666c7a;
+  --ink-disabled: #565b67;
+  --ink-inverse: #fbfaf7;
+
+  /* Borders & Rules */
+  --border-subtle: #dcd9d0;
+  --border-strong: #beb9ac;
+  --border-disabled: #d5d1c7;
+  --border-ink: #16181d;
+
+  /* Focus */
+  --color-focus: #3b4998;
+  --focus-ring-soft: rgba(59, 73, 152, 0.18);
+
+  /* Semantic: Learn (Muted Indigo) */
+  --accent-learn: #3b4998;
+  --accent-learn-hover: #303c80;
+  --accent-learn-bg: #eef0fa;
+  --accent-learn-border: #c5cbeb;
+
+  /* Semantic: Guided (Amber Ochre) */
+  --accent-guided: #945610;
+  --accent-guided-hover: #7a460b;
+  --accent-guided-bg: #fcf4e6;
+  --accent-guided-border: #e6c997;
+
+  /* Semantic: Dojo / Bad / Critical (Vermilion Crimson) */
+  --accent-dojo: #b32d2e;
+  --accent-dojo-hover: #932324;
+  --accent-dojo-bg: #fceeed;
+  --accent-dojo-border: #edc0be;
+
+  /* Semantic: Good / Clear / Mastered (Pine Green) */
+  --accent-good: #1b6e44;
+  --accent-good-bg: #eaf6ef;
+  --accent-good-border: #b4dfc6;
+
+  /* Semantic: Neutral / Boilerplate */
+  --accent-neutral: #555c69;
+  --accent-neutral-bg: #eceae3;
+  --accent-neutral-border: #d2cec4;
+
+  /* Diff Highlighting */
+  --diff-add-bg: #eaf6ef;
+  --diff-add-gutter: #d7ecdf;
+  --diff-add-ink: #134f30;
+  --diff-del-bg: #fceeed;
+  --diff-del-gutter: #f7d8d6;
+  --diff-del-ink: #8a2021;
+  --diff-focus-bg: #fdf6e7;
+  --diff-focus-border: #c9861f;
+  --diff-selected-bg: #edf0fb;
+  --diff-selected-border: #3b4998;
+  --diff-hunk-bg: #efede7;
+
+  /* Mermaid SVG */
+  --mermaid-node-bg: #fdfcf9;
+  --mermaid-node-border: #8d8a80;
+  --mermaid-diamond-bg: #fcf4e6;
+  --mermaid-diamond-border: #945610;
+  --mermaid-edge-stroke: #434854;
+  --mermaid-label-bg: #f7f6f2;
+
+  /* Layout & Scale */
+  --container-max: 1560px;
+  --topbar-height: 56px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --shadow-sheet: 0 1px 2px rgba(22, 24, 29, 0.05);
+  --shadow-drawer: 0 12px 32px rgba(22, 24, 29, 0.14);
+}
