@@ -1,0 +1,706 @@
+[
+  {
+    "id": "sess-learn-handler-leak",
+    "featureTitle": "監査結果提出APIへの間隔反復計算・DB更新の組み込み",
+    "summary": "Audit Workbench の提出 API ハンドラ（submit-review.ts）に間隔反復スケジュール計算と生 SQL 更新を直接書き込んでしまった変更を題材に、責務分離の視点（L2-01）を学びます。",
+    "mode": "learn",
+    "dataflowMermaid": "flowchart LR\n  A[\"POST /api/sessions/submit-review\"] --> B[\"Handler内で間隔反復計算\"]\n  B --> C[\"Handlerから直接 UPDATE mastery\"]\n  C --> D[\"D1 SQLite 永続化\"]",
+    "deterministicChecks": [
+      {
+        "tool": "typecheck",
+        "status": "passed",
+        "summary": "tsc --noEmit: 型エラーなし"
+      },
+      {
+        "tool": "linter",
+        "status": "passed",
+        "summary": "oxlint: 構文・フォーマット違反なし"
+      },
+      {
+        "tool": "test",
+        "status": "warning",
+        "summary": "HTTP ハンドラ結合テストのみ（間隔反復ロジック単体テストなし）"
+      },
+      {
+        "tool": "smell-scan",
+        "status": "warning",
+        "summary": "API ルート内の直接 SQL 更新およびマジックナンバー 86_400_000 を検出"
+      }
+    ],
+    "files": [
+      {
+        "path": "workbench/routes/api/sessions/submit-review.ts",
+        "importance": "critical",
+        "triageReason": "API ハンドラが HTTP 境界だけでなく間隔反復ドメイン計算と生 SQL 更新まで抱え込んでいる中核ファイル。",
+        "diff": "--- a/workbench/routes/api/sessions/submit-review.ts\n+++ b/workbench/routes/api/sessions/submit-review.ts\n@@ -1,10 +1,23 @@\n import { defineHandler } from \"void\";\n import { SubmitAuditSchema } from \"../../../shared/types\";\n \n export const POST = defineHandler.withValidator(SubmitAuditSchema, async ({ input, db }) => {\n   const session = await db.get(\"SELECT * FROM sessions WHERE id = ?\", [input.sessionId]);\n   if (!session) {\n     return Response.json({ error: { code: \"NOT_FOUND\", message: \"Session not found\" } }, { status: 404 });\n   }\n+  const intervals = [1, 3, 7, 14, 30];\n+  for (const patternId of input.selectedPatternIds) {\n+    const row = await db.get(\"SELECT interval_days, dojo_clears, dojo_misses FROM mastery WHERE pattern_id = ?\", [patternId]);\n+    const currentIdx = intervals.indexOf(row?.interval_days ?? 1);\n+    const nextDays = input.passed ? intervals[Math.min(currentIdx + 1, intervals.length - 1)] : 1;\n+    const nextReviewAt = new Date(Date.now() + nextDays * 86_400_000).toISOString();\n+    const nextStage = input.passed && nextDays >= 7 ? \"mastered\" : \"guided_2\";\n+    await db.run(\n+      \"UPDATE mastery SET stage = ?, interval_days = ?, next_review_at = ?, dojo_clears = dojo_clears + ? WHERE pattern_id = ?\",\n+      [nextStage, nextDays, nextReviewAt, input.passed ? 1 : 0, patternId]\n+    );\n+  }\n+  await db.run(\"UPDATE sessions SET status = 'completed' WHERE id = ?\", [input.sessionId]);\n   return Response.json({ ok: true, sessionId: input.sessionId });\n });",
+        "highlightRange": {
+          "startLine": 9,
+          "endLine": 21
+        }
+      },
+      {
+        "path": "workbench/package-lock.json",
+        "importance": "boilerplate",
+        "triageReason": "依存パッケージ解決の自動生成ロックファイル。手動改変がないためレビュー対象から除外。",
+        "diff": "--- a/workbench/package-lock.json\n+++ b/workbench/package-lock.json\n@@ -412,4 +412,4 @@\n     \"node_modules/zod\": {\n-      \"version\": \"3.24.1\",\n-      \"resolved\": \"https://registry.npmjs.org/zod/-/zod-3.24.1.tgz\"\n+      \"version\": \"3.24.2\",\n+      \"resolved\": \"https://registry.npmjs.org/zod/-/zod-3.24.2.tgz\"\n     }"
+      }
+    ],
+    "primaryPatternIds": [
+      "L2-01"
+    ],
+    "candidatePatternIds": [
+      "L2-01"
+    ],
+    "learnAnnotations": [
+      {
+        "file": "workbench/routes/api/sessions/submit-review.ts",
+        "line": 4,
+        "phase": "open",
+        "title": "まず信頼境界（HTTPハンドラの入口）を確認",
+        "body": "POST ハンドラは Zod バリデーションで入力検証を行っており、入口の役割自体は適切です。ここから先の処理が「HTTP の責務」に収まっているかを見ていきます。"
+      },
+      {
+        "file": "workbench/routes/api/sessions/submit-review.ts",
+        "line": 9,
+        "phase": "signal",
+        "title": "シグナル発見: 間隔反復ルールがルートファイルに直書き",
+        "body": "間隔テーブル `[1, 3, 7, 14, 30]`、ステージ昇格条件、日時加算といった純粋なビジネスルールが HTTP ハンドラの中に埋まっています。"
+      },
+      {
+        "file": "workbench/routes/api/sessions/submit-review.ts",
+        "line": 17,
+        "phase": "diagnosis",
+        "title": "診断（L2-01）: ドメイン計算と永続化 SQL の癒着",
+        "body": "この構造では HTTP と DB を起動しないと間隔反復の境界条件をテストできず、CLI（coach.py）や別エンドポイントと仕様が乖離する温床になります。"
+      },
+      {
+        "file": "workbench/routes/api/sessions/submit-review.ts",
+        "line": 21,
+        "phase": "fix",
+        "title": "修正方針: 純粋関数 domain.ts とリポジトリ層へ分離",
+        "body": "`applyDojoSubmission(current, passed, now)` を純粋関数として `db/domain.ts` へ切り出し、DB 更新はリポジトリ関数へ委譲してハンドラを薄く保ちます。"
+      }
+    ],
+    "fixPreview": {
+      "promptTemplate": "workbench/routes/api/sessions/submit-review.ts の L2-01（HTTPハンドラへのビジネスロジック・DB操作の漏出）を修正してください。間隔反復の間隔決定・ステージ遷移・次回日時計算を純粋関数 `applyDojoSubmission(current, passed, now)` として `workbench/db/domain.ts` へ抽出し、DB 更新はリポジトリ関数経由に分離して、ハンドラは入出力境界の調停だけにしてください。",
+      "afterCode": "export const POST = defineHandler.withValidator(SubmitAuditSchema, async ({ input, db }) => {\n  const session = await sessionRepo.findById(db, input.sessionId);\n  if (!session) {\n    return Response.json({ error: { code: \"NOT_FOUND\", message: \"Session not found\" } }, { status: 404 });\n  }\n  const now = new Date();\n  for (const patternId of input.selectedPatternIds) {\n    const current = await masteryRepo.findByPatternId(db, patternId);\n    const next = applyDojoSubmission(current, input.passed, now);\n    await masteryRepo.save(db, next);\n  }\n  await sessionRepo.markCompleted(db, input.sessionId);\n  return Response.json({ ok: true, sessionId: input.sessionId });\n});"
+    },
+    "guidedHints": [
+      {
+        "level": 1,
+        "title": "データフローと入出力境界",
+        "body": "この差分では HTTP ルート（routes/api）がリクエスト検証・状態遷移計算・DB テーブル更新のすべてを1ファイルで完結させています。どの処理が HTTP 非依存かを切り分けてみましょう。"
+      },
+      {
+        "level": 2,
+        "title": "対象関数と確認観点",
+        "body": "`submit-review.ts` の `POST` ハンドラ内でループしている箇所を確認してください。もし Python CLI や別 API から同じ間隔反復計算を使いたい場合、現在の構造で再利用・単体テストできますか？"
+      },
+      {
+        "level": 3,
+        "title": "問題行・原則・修正方針",
+        "body": "9〜21行目が L2-01（HTTPハンドラへのビジネスロジック・DB操作の漏出）です。間隔遷移計算を `db/domain.ts` の純粋関数へ、SQL 実行をリポジトリ関数へ分離します。"
+      }
+    ],
+    "groundTruth": [
+      {
+        "patternId": "L2-01",
+        "file": "workbench/routes/api/sessions/submit-review.ts",
+        "startLine": 9,
+        "endLine": 21,
+        "explanation": "HTTP ハンドラ内に間隔反復ドメインルール（間隔配列・ステージ昇格判定・日時計算）と直接の SQL UPDATE が混在しており、単体テスト容易性とモジュール再利用性を損なっている。",
+        "fixSuggestion": "間隔反復の状態遷移を副作用のない純粋関数として `workbench/db/domain.ts` へ抽出し、DB 読み書きをリポジトリ関数へ委譲してハンドラを薄い境界にする。"
+      }
+    ]
+  },
+  {
+    "id": "sess-learn-idor-session",
+    "featureTitle": "学習ノート取得APIの追加と認可テスト",
+    "summary": "セッション別の学習ノート取得 API における所有者検証の欠落（L3-01: IDOR）と、認可関数自体をモック化してテスト通過を装うトートロジーテスト（L4-02）の複合欠陥を学びます。",
+    "mode": "learn",
+    "dataflowMermaid": "flowchart LR\n  A[\"GET /api/sessions/[id]/notes\"] --> B[\"認証のみ確認（requireSessionUser）\"]\n  B --> C[\"WHERE session_id = ? のみで取得（owner_id欠落）\"]\n  D[\"session-notes-authz.test.ts\"] --> E[\"canAccessSessionNote をモック化して常時true\"]",
+    "deterministicChecks": [
+      {
+        "tool": "typecheck",
+        "status": "passed",
+        "summary": "tsc --noEmit: 型エラーなし"
+      },
+      {
+        "tool": "linter",
+        "status": "passed",
+        "summary": "oxlint: 警告なし"
+      },
+      {
+        "tool": "test",
+        "status": "passed",
+        "summary": "vitest: 1 passed（ただしモックによる偽陽性グリーン）"
+      },
+      {
+        "tool": "smell-scan",
+        "status": "warning",
+        "summary": "認証ハンドラの owner_id 欠落候補とテスト対象モック化を検出"
+      }
+    ],
+    "files": [
+      {
+        "path": "workbench/routes/api/sessions/[id]/notes.ts",
+        "importance": "critical",
+        "triageReason": "認証済みエンドポイントだが URL パラメータの session_id だけで DB 検索しており、所有者認可境界を確認すべきファイル。",
+        "diff": "--- a/workbench/routes/api/sessions/[id]/notes.ts\n+++ b/workbench/routes/api/sessions/[id]/notes.ts\n@@ -1,2 +1,17 @@\n import { defineHandler } from \"void\";\n import { requireSessionUser } from \"../../../../middleware/auth\";\n+\n+export const GET = defineHandler(async ({ req, params, db }) => {\n+  const user = await requireSessionUser(req);\n+  if (!user) {\n+    return Response.json({ error: { code: \"UNAUTHORIZED\", message: \"Login required\" } }, { status: 401 });\n+  }\n+  const note = await db.get(\n+    \"SELECT id, session_id, body, owner_id FROM review_notes WHERE session_id = ?\",\n+    [params.id]\n+  );\n+  if (!note) {\n+    return Response.json({ error: { code: \"NOT_FOUND\", message: \"Note not found\" } }, { status: 404 });\n+  }\n+  return Response.json({ note });\n+});",
+        "highlightRange": {
+          "startLine": 9,
+          "endLine": 16
+        }
+      },
+      {
+        "path": "workbench/tests/session-notes-authz.test.ts",
+        "importance": "critical",
+        "triageReason": "認可テストが実装バグを検出すべき安全網なのに、テスト対象ロジック自体を vi.mock で差し替えている。",
+        "diff": "--- a/workbench/tests/session-notes-authz.test.ts\n+++ b/workbench/tests/session-notes-authz.test.ts\n@@ -1,1 +1,14 @@\n import { describe, expect, it, vi } from \"vitest\";\n+import { canAccessSessionNote } from \"../db/authz\";\n+\n+vi.mock(\"../db/authz\", () => ({\n+  canAccessSessionNote: vi.fn().mockResolvedValue(true),\n+}));\n+\n+describe(\"review_notes authorization\", () => {\n+  it(\"verifies owner can access session note\", async () => {\n+    const ok = await canAccessSessionNote(\"sess-learn-01\", \"other-user\");\n+    expect(ok).toBe(true);\n+    expect(canAccessSessionNote).toHaveBeenCalledWith(\"sess-learn-01\", \"other-user\");\n+  });\n+});",
+        "highlightRange": {
+          "startLine": 4,
+          "endLine": 12
+        }
+      },
+      {
+        "path": "workbench/.void/routes.generated.d.ts",
+        "importance": "boilerplate",
+        "triageReason": "Void フレームワークの自動生成ルート型定義ファイル。手作業改変なし。",
+        "diff": "--- a/workbench/.void/routes.generated.d.ts\n+++ b/workbench/.void/routes.generated.d.ts\n@@ -1,2 +1,2 @@\n // Auto-generated by Void router\n-export type ApiRoutePath = \"/api/health\" | \"/api/sessions\";\n+export type ApiRoutePath = \"/api/health\" | \"/api/sessions\" | \"/api/sessions/[id]/notes\";"
+      }
+    ],
+    "primaryPatternIds": [
+      "L3-01",
+      "L4-02"
+    ],
+    "candidatePatternIds": [
+      "L3-01",
+      "L4-02"
+    ],
+    "learnAnnotations": [
+      {
+        "file": "workbench/routes/api/sessions/[id]/notes.ts",
+        "line": 5,
+        "phase": "open",
+        "title": "認証（Authentication）だけで安心しない",
+        "body": "未ログインは 401 で弾いていますが、ログイン済みの他ユーザーによる ID 指定アクセスを防げるか（Authorization）を続けて確認します。"
+      },
+      {
+        "file": "workbench/routes/api/sessions/[id]/notes.ts",
+        "line": 10,
+        "phase": "signal",
+        "title": "シグナル発見（L3-01）: owner_id 条件が WHERE 句に不在",
+        "body": "Negative Space（書かれていない処理）に注目。`user.id` が取得済みなのにクエリ条件に一切使われておらず、別ユーザーのノートを取得できてしまいます。"
+      },
+      {
+        "file": "workbench/tests/session-notes-authz.test.ts",
+        "line": 4,
+        "phase": "diagnosis",
+        "title": "診断（L4-02）: テストが認可バグを見逃した理由",
+        "body": "テスト対象の `canAccessSessionNote` 自体を `mockResolvedValue(true)` に差し替えているため、非所有者 `\"other-user\"` を渡しても緑になってしまいます。"
+      },
+      {
+        "file": "workbench/tests/session-notes-authz.test.ts",
+        "line": 11,
+        "phase": "fix",
+        "title": "修正方針: WHERE 句への owner_id 追加＋実関数による拒否テスト",
+        "body": "API の SQL を `WHERE session_id = ? AND owner_id = ?` に修正し、テストからは `vi.mock` を削除して「所有者は 200・非所有者は 404/false」を実ロジックで検証します。"
+      }
+    ],
+    "fixPreview": {
+      "promptTemplate": "L3-01（IDOR）と L4-02（トートロジーテスト）を同時に修正してください。`notes.ts` の SELECT クエリに `AND owner_id = ?`（バインド値 `user.id`）を追加して所有権認可を強制し、`session-notes-authz.test.ts` の `vi.mock(\"../db/authz\")` を削除して本物の関数で所有者の許可と非所有者の拒否の両方をテストしてください。",
+      "afterCode": "// workbench/routes/api/sessions/[id]/notes.ts\nconst note = await db.get(\n  \"SELECT id, session_id, body, owner_id FROM review_notes WHERE session_id = ? AND owner_id = ?\",\n  [params.id, user.id]\n);\n\n// workbench/tests/session-notes-authz.test.ts\nit(\"denies non-owner access to another user's session note\", async () => {\n  expect(await canAccessSessionNote(repo, \"sess-learn-01\", \"owner-a\")).toBe(true);\n  expect(await canAccessSessionNote(repo, \"sess-learn-01\", \"other-user\")).toBe(false);\n});"
+    },
+    "guidedHints": [
+      {
+        "level": 1,
+        "title": "データフローと入出力境界",
+        "body": "API 側では認証ユーザー `user` を取得した後にどこへ流れているか、テスト側では本番の認可ロジックが本当に実行されているかを別々に追ってください。"
+      },
+      {
+        "level": 2,
+        "title": "対象関数と確認観点",
+        "body": "`notes.ts` の SQL の WHERE 句と、`session-notes-authz.test.ts` の `vi.mock` 宣言を見比べてください。別ユーザー ID でリクエストしたとき何が起きますか？"
+      },
+      {
+        "level": 3,
+        "title": "問題行・原則・修正方針",
+        "body": "`notes.ts` 9〜16行目が L3-01（IDOR：`AND owner_id = ?` 欠落）、`session-notes-authz.test.ts` 4〜12行目が L4-02（テスト対象モック化）です。"
+      }
+    ],
+    "groundTruth": [
+      {
+        "patternId": "L3-01",
+        "file": "workbench/routes/api/sessions/[id]/notes.ts",
+        "startLine": 9,
+        "endLine": 16,
+        "explanation": "ログイン確認（認証）は行っているが、DB クエリが `session_id` のみで絞り込んでおり、認証主体 `user.id` との所有権一致を検証していないため他ユーザーの学習ノートを参照できる（IDOR）。",
+        "fixSuggestion": "クエリを `WHERE session_id = ? AND owner_id = ?` とし、バインド引数に `[params.id, user.id]` を渡してオブジェクト単位の認可を強制する。"
+      },
+      {
+        "patternId": "L4-02",
+        "file": "workbench/tests/session-notes-authz.test.ts",
+        "startLine": 4,
+        "endLine": 12,
+        "explanation": "検証対象である `canAccessSessionNote` 自体を `vi.mock` で常に `true` を返す偽物に置き換えており、認可欠陥が存在してもテストが常に成功してしまうトートロジーテストになっている。",
+        "fixSuggestion": "`vi.mock(\"../db/authz\")` を削除し、実際の認可関数とテスト用データに対して「所有者は許可・非所有者は拒否」の双方を検証する。"
+      }
+    ]
+  },
+  {
+    "id": "sess-guided-ssot-timer",
+    "featureTitle": "Guided モード用「1分ルール」タイマーコンポーネントの実装",
+    "summary": "60秒詰まったらヒント開示を促す「1分ルール」タイマーを React で実装した差分です。3つの候補パターンと照らし合わせながら Guided モードで監査します。",
+    "mode": "guided",
+    "dataflowMermaid": "flowchart LR\n  A[\"親コンポーネント（startedAtMs / nowMs）\"] --> B[\"OneMinuteRuleTimer\"]\n  B --> C[\"残り秒数・ボタン表示の描画\"]\n  C --> D[\"onSuggestHint コールバック\"]",
+    "deterministicChecks": [
+      {
+        "tool": "typecheck",
+        "status": "passed",
+        "summary": "tsc --noEmit: 型エラーなし"
+      },
+      {
+        "tool": "linter",
+        "status": "passed",
+        "summary": "oxlint: 構文・依存配列エラーなし"
+      },
+      {
+        "tool": "test",
+        "status": "passed",
+        "summary": "vitest: 表示テキストの描画テスト通過"
+      },
+      {
+        "tool": "smell-scan",
+        "status": "warning",
+        "summary": "コンポーネントの構造・状態管理に関する確認候補が1件あります"
+      }
+    ],
+    "files": [
+      {
+        "path": "workbench/components/OneMinuteRuleTimer.tsx",
+        "importance": "critical",
+        "triageReason": "1分ルールタイマーを表示する React コンポーネント本体。",
+        "diff": "--- a/workbench/components/OneMinuteRuleTimer.tsx\n+++ b/workbench/components/OneMinuteRuleTimer.tsx\n@@ -1,7 +1,26 @@\n-import { useState } from \"react\";\n+import { useEffect, useState } from \"react\";\n \n export interface OneMinuteRuleTimerProps {\n   readonly startedAtMs: number;\n   readonly nowMs: number;\n   readonly onSuggestHint: () => void;\n }\n+\n+export function OneMinuteRuleTimer({ startedAtMs, nowMs, onSuggestHint }: OneMinuteRuleTimerProps) {\n+  const [remainingSeconds, setRemainingSeconds] = useState<number>(60);\n+  const [shouldSuggestHint, setShouldSuggestHint] = useState<boolean>(false);\n+\n+  useEffect(() => {\n+    const elapsed = Math.floor((nowMs - startedAtMs) / 1000);\n+    const remaining = Math.max(0, 60 - elapsed);\n+    setRemainingSeconds(remaining);\n+    setShouldSuggestHint(remaining === 0);\n+  }, [startedAtMs, nowMs]);\n+\n+  return (\n+    <div className=\"timer-banner\">\n+      <span>1分ルール残り: {remainingSeconds}秒</span>\n+      {shouldSuggestHint && <button onClick={onSuggestHint}>ヒントを開く</button>}\n+    </div>\n+  );\n+}",
+        "highlightRange": {
+          "startLine": 10,
+          "endLine": 18
+        }
+      },
+      {
+        "path": "workbench/public/icons/timer-ring.svg",
+        "importance": "boilerplate",
+        "triageReason": "静的な SVG アイコン資産。ロジックや状態を持たないためレビュー対象外。",
+        "diff": "--- a/workbench/public/icons/timer-ring.svg\n+++ b/workbench/public/icons/timer-ring.svg\n@@ -1,1 +1,3 @@\n-<svg viewBox=\"0 0 24 24\" xmlns=\"http://www.w3.org/2000/svg\"></svg>\n+<svg viewBox=\"0 0 24 24\" xmlns=\"http://www.w3.org/2000/svg\">\n+  <circle cx=\"12\" cy=\"12\" r=\"10\" stroke=\"currentColor\" fill=\"none\" stroke-width=\"2\" />\n+</svg>"
+      }
+    ],
+    "primaryPatternIds": [
+      "L2-02"
+    ],
+    "candidatePatternIds": [
+      "L2-02",
+      "L1-05",
+      "L4-01"
+    ],
+    "learnAnnotations": [
+      {
+        "file": "workbench/components/OneMinuteRuleTimer.tsx",
+        "line": 9,
+        "phase": "open",
+        "title": "入力 props の単一信頼源を確認",
+        "body": "`startedAtMs` と `nowMs` の2つの数値が親から毎秒渡されています。この2つだけで残り秒数は完全に一意に決まります。"
+      },
+      {
+        "file": "workbench/components/OneMinuteRuleTimer.tsx",
+        "line": 10,
+        "phase": "signal",
+        "title": "シグナル発見: 計算で出せる値を useState に複製",
+        "body": "`remainingSeconds` と `shouldSuggestHint` の両方が既存の props から同期導出できるにもかかわらず、独立した state として保持されています。"
+      },
+      {
+        "file": "workbench/components/OneMinuteRuleTimer.tsx",
+        "line": 16,
+        "phase": "diagnosis",
+        "title": "診断（L2-02）: useEffect での派生 State 同期",
+        "body": "props が変化するたびに古い残り秒数で1回レンダーされた後、useEffect が発火して再レンダーする無駄と一瞬の表示ズレが発生します。"
+      },
+      {
+        "file": "workbench/components/OneMinuteRuleTimer.tsx",
+        "line": 18,
+        "phase": "fix",
+        "title": "修正方針: レンダー中の同期計算へ一本化",
+        "body": "`useState` と `useEffect` を丸ごと削除し、`const remainingSeconds = Math.max(0, 60 - elapsed);` をコンポーネント本体で直接計算します。"
+      }
+    ],
+    "fixPreview": {
+      "promptTemplate": "OneMinuteRuleTimer.tsx の L2-02（状態の二重管理 / Single Source of Truth 違反）を修正してください。`remainingSeconds` と `shouldSuggestHint` の `useState` および同期用 `useEffect` を削除し、`startedAtMs` と `nowMs` からレンダー中に直接導出してください。",
+      "afterCode": "export function OneMinuteRuleTimer({ startedAtMs, nowMs, onSuggestHint }: OneMinuteRuleTimerProps) {\n  const elapsedSeconds = Math.max(0, Math.floor((nowMs - startedAtMs) / 1000));\n  const remainingSeconds = Math.max(0, 60 - elapsedSeconds);\n  const shouldSuggestHint = remainingSeconds === 0;\n\n  return (\n    <div className=\"timer-banner\">\n      <span>1分ルール残り: {remainingSeconds}秒</span>\n      {shouldSuggestHint && <button onClick={onSuggestHint}>ヒントを開く</button>}\n    </div>\n  );\n}"
+    },
+    "guidedHints": [
+      {
+        "level": 1,
+        "title": "データフローと入出力境界",
+        "body": "親コンポーネントから渡される `startedAtMs` と `nowMs` が、内部の React State を経由して JSX へ届くまでのステップ数を追ってみてください。"
+      },
+      {
+        "level": 2,
+        "title": "対象関数と確認観点",
+        "body": "`OneMinuteRuleTimer` 内の `useState` 2つと `useEffect` を見てください。外部システム（タイマー購読や fetch）と同期していますか？それとも既存 props の計算だけですか？"
+      },
+      {
+        "level": 3,
+        "title": "問題行・原則・修正方針",
+        "body": "10〜18行目が L2-02（Single Source of Truth 違反・派生Stateの重複保持）です。`useState` と `useEffect` を削り、レンダー中に `remainingSeconds` と `shouldSuggestHint` を直接計算してください。"
+      }
+    ],
+    "groundTruth": [
+      {
+        "patternId": "L2-02",
+        "file": "workbench/components/OneMinuteRuleTimer.tsx",
+        "startLine": 10,
+        "endLine": 18,
+        "explanation": "`startedAtMs` と `nowMs` からレンダー中に同期計算できる `remainingSeconds` と `shouldSuggestHint` を別々の `useState` に二重保持し、`useEffect` で手動同期しているため、余分な再描画と一時的な古い値表示が起きる。",
+        "fixSuggestion": "2つの `useState` と `useEffect` を削除し、コンポーネント本体のレンダー計算として `remainingSeconds` と `shouldSuggestHint` を直接導出する。"
+      }
+    ]
+  },
+  {
+    "id": "sess-guided-path-traversal",
+    "featureTitle": "ローカル差分の周辺ソースコード読込サービスの追加",
+    "summary": "Workbench がローカルリポジトリ内の対象ファイルを読み込んで文脈表示するためのローダー実装です。3つの候補パターンと照らし合わせながら Guided モードで監査します。",
+    "mode": "guided",
+    "dataflowMermaid": "flowchart LR\n  A[\"DiffFileRequest（repoRoot / relativeFile）\"] --> B[\"loadLocalFileContext\"]\n  B --> C[\"パス解決と文字チェック\"]\n  C --> D[\"fs.readFile（UTF-8文字列返却）\"]",
+    "deterministicChecks": [
+      {
+        "tool": "typecheck",
+        "status": "passed",
+        "summary": "tsc --noEmit: 型エラーなし"
+      },
+      {
+        "tool": "linter",
+        "status": "passed",
+        "summary": "oxlint: 警告なし"
+      },
+      {
+        "tool": "test",
+        "status": "passed",
+        "summary": "vitest: 基本的なファイル読込テスト通過"
+      },
+      {
+        "tool": "smell-scan",
+        "status": "warning",
+        "summary": "外部入力を扱うサービス境界に関する確認候補が1件あります"
+      }
+    ],
+    "files": [
+      {
+        "path": "workbench/services/localDiffLoader.ts",
+        "importance": "critical",
+        "triageReason": "ローカルリポジトリの対象ファイルを読み込むサービスモジュール。",
+        "diff": "--- a/workbench/services/localDiffLoader.ts\n+++ b/workbench/services/localDiffLoader.ts\n@@ -1,7 +1,16 @@\n import { readFile } from \"node:fs/promises\";\n import path from \"node:path\";\n \n export interface DiffFileRequest {\n   readonly repoRoot: string;\n   readonly relativeFile: string;\n }\n+\n+export async function loadLocalFileContext(req: DiffFileRequest): Promise<string> {\n+  const normalizedRoot = path.resolve(req.repoRoot);\n+  const candidatePath = path.join(normalizedRoot, req.relativeFile);\n+  if (req.relativeFile.includes(\"\\0\")) {\n+    throw new Error(\"Invalid null byte in path\");\n+  }\n+  return readFile(candidatePath, \"utf8\");\n+}",
+        "highlightRange": {
+          "startLine": 11,
+          "endLine": 15
+        }
+      },
+      {
+        "path": "workbench/biome.json",
+        "importance": "boilerplate",
+        "triageReason": "フォーマッターの行幅設定のみの変更ファイル。実行時挙動に影響なし。",
+        "diff": "--- a/workbench/biome.json\n+++ b/workbench/biome.json\n@@ -1,3 +1,3 @@\n {\n-  \"formatter\": { \"indentStyle\": \"space\", \"indentWidth\": 2 }\n+  \"formatter\": { \"indentStyle\": \"space\", \"indentWidth\": 2, \"lineWidth\": 100 }\n }"
+      }
+    ],
+    "primaryPatternIds": [
+      "L3-03"
+    ],
+    "candidatePatternIds": [
+      "L3-03",
+      "L3-04",
+      "L3-06"
+    ],
+    "learnAnnotations": [
+      {
+        "file": "workbench/services/localDiffLoader.ts",
+        "line": 9,
+        "phase": "open",
+        "title": "未信頼入力の入口（req.relativeFile）を特定",
+        "body": "`relativeFile` はリクエストや diff パス由来で外部から渡される文字列です。`fs.readFile` に到達するまでの検証を追跡します。"
+      },
+      {
+        "file": "workbench/services/localDiffLoader.ts",
+        "line": 11,
+        "phase": "signal",
+        "title": "シグナル発見: path.join は ../ で親ディレクトリへ脱出可能",
+        "body": "`path.join(normalizedRoot, \"../../.ssh/id_rsa\")` はエラーにならずルート外の絶対パスへ解決されます。"
+      },
+      {
+        "file": "workbench/services/localDiffLoader.ts",
+        "line": 15,
+        "phase": "diagnosis",
+        "title": "診断（L3-03）: realpath 正規化と配下境界チェックの欠落",
+        "body": "NULL バイトのみ検査しており、`..` やシンボリックリンク経由のパストラバーサルを一切防げていません。"
+      },
+      {
+        "file": "workbench/services/localDiffLoader.ts",
+        "line": 10,
+        "phase": "fix",
+        "title": "修正方針: realpath + path.relative による厳格な包含検証",
+        "body": "ルートと対象パスの双方を `fs.realpath` で解決し、`path.relative(realRoot, realTarget)` が `..` 始まりや絶対パスでないことを検証してから読み込みます。"
+      }
+    ],
+    "fixPreview": {
+      "promptTemplate": "localDiffLoader.ts の L3-03（パストラバーサル）を修正してください。`fs.realpath` で `repoRoot` と結合先パスをシンボリックリンク含め正規化し、`path.relative(realRoot, realTarget)` が `..` で始まらず `path.isAbsolute` でもない（ルート配下である）ことを検証してから `readFile` してください。",
+      "afterCode": "export async function loadLocalFileContext(req: DiffFileRequest): Promise<string> {\n  const realRoot = await realpath(req.repoRoot);\n  const candidatePath = path.resolve(realRoot, req.relativeFile);\n  const realTarget = await realpath(candidatePath);\n  const rel = path.relative(realRoot, realTarget);\n  if (rel === \"\" || rel.startsWith(\"..\") || path.isAbsolute(rel)) {\n    throw new Error(\"Requested path escapes repository root\");\n  }\n  return readFile(realTarget, \"utf8\");\n}"
+    },
+    "guidedHints": [
+      {
+        "level": 1,
+        "title": "データフローと入出力境界",
+        "body": "未信頼入力 `req.relativeFile` がどのパス結合関数を通って `readFile` シンクに届いているかを追ってください。`\"../../../etc/hosts\"` やシンボリックリンクが渡されたらどうなりますか？"
+      },
+      {
+        "level": 2,
+        "title": "対象関数と確認観点",
+        "body": "`loadLocalFileContext` の `path.join` から `readFile` の間を確認してください。解決後の実パスが `repoRoot` 配下に収まっている検証は存在しますか？"
+      },
+      {
+        "level": 3,
+        "title": "問題行・原則・修正方針",
+        "body": "11〜15行目が L3-03（パストラバーサル）です。`fs.realpath` でルートと対象を正規化し、`path.relative(realRoot, realTarget)` による厳密な包含チェックを `readFile` 前に追加してください。"
+      }
+    ],
+    "groundTruth": [
+      {
+        "patternId": "L3-03",
+        "file": "workbench/services/localDiffLoader.ts",
+        "startLine": 11,
+        "endLine": 15,
+        "explanation": "ユーザー指定の `relativeFile` を `path.join` で結合してそのまま `readFile` に渡しており、`../` による親ディレクトリ脱出やシンボリックリンク経由の任意ファイル読み取り（パストラバーサル）が可能になっている。",
+        "fixSuggestion": "`fs.realpath` でルートと対象パスの双方を正規化し、`path.relative(realRoot, realTarget)` が `..` 始まりや絶対パスでないことを検証してから読み込む。"
+      }
+    ]
+  },
+  {
+    "id": "sess-dojo-silent-catch",
+    "featureTitle": "復習キュー取得サービスの変更監査（Dojo）",
+    "summary": "定着確認用の Dojo（ヒントなし・予測ロック）課題です。変更された差分を読み、問題箇所・原則（または欠陥なし）を自力で特定して予測をロックしてください。",
+    "mode": "dojo",
+    "dataflowMermaid": "flowchart LR\n  A[\"GET /api/mastery\"] --> B[\"listDueDojoPatterns\"]\n  B --> C[\"D1 mastery テーブル参照\"]\n  C --> D[\"MasteryRecord[] 返却\"]",
+    "deterministicChecks": [
+      {
+        "tool": "typecheck",
+        "status": "passed",
+        "summary": "tsc --noEmit: 型エラー 0 件で通過"
+      },
+      {
+        "tool": "linter",
+        "status": "passed",
+        "summary": "oxlint: ブロッキングエラーなし"
+      },
+      {
+        "tool": "test",
+        "status": "passed",
+        "summary": "vitest: 既存ユニットテスト通過"
+      },
+      {
+        "tool": "smell-scan",
+        "status": "warning",
+        "summary": "差分内に人手での設計・品質監査が必要な変更が含まれます"
+      }
+    ],
+    "files": [
+      {
+        "path": "workbench/services/masteryQuery.ts",
+        "importance": "critical",
+        "triageReason": "復習対象パターンを DB から取得するサービスモジュール。",
+        "diff": "--- a/workbench/services/masteryQuery.ts\n+++ b/workbench/services/masteryQuery.ts\n@@ -1,10 +1,17 @@\n import type { DbClient } from \"../db/types\";\n import { MasteryRecordSchema, type MasteryRecord } from \"../shared/types\";\n \n export async function listDueDojoPatterns(db: DbClient, nowIso: string): Promise<MasteryRecord[]> {\n-  const rows = await db.all(\n-    \"SELECT * FROM mastery WHERE guided_clears >= 2 AND (next_review_at IS NULL OR next_review_at <= ?)\",\n-    [nowIso]\n-  );\n-  return rows.map((row) => MasteryRecordSchema.parse(row));\n+  try {\n+    const rows = (await db.all(\n+      \"SELECT * FROM mastery WHERE guided_clears >= 2 AND (next_review_at IS NULL OR next_review_at <= ?)\",\n+      [nowIso]\n+    )) as any[];\n+    if (!Array.isArray(rows)) {\n+      return [];\n+    }\n+    return rows.map((row: any) => MasteryRecordSchema.parse(row));\n+  } catch {\n+    return [];\n+  }\n }",
+        "highlightRange": {
+          "startLine": 5,
+          "endLine": 16
+        }
+      },
+      {
+        "path": "workbench/dist/assets/index-B8f2a9c1.min.js",
+        "importance": "boilerplate",
+        "triageReason": "ビルド生成済みの圧縮バンドルファイル。手動レビュー対象外。",
+        "diff": "--- a/workbench/dist/assets/index-B8f2a9c1.min.js\n+++ b/workbench/dist/assets/index-B8f2a9c1.min.js\n@@ -1,1 +1,1 @@\n-(()=>{const e=\"v1.0.0\";console.info(e)})();\n+(()=>{const e=\"v1.0.1\";console.info(e)})();"
+      }
+    ],
+    "primaryPatternIds": [
+      "L1-01"
+    ],
+    "candidatePatternIds": [],
+    "learnAnnotations": [
+      {
+        "file": "workbench/services/masteryQuery.ts",
+        "line": 9,
+        "phase": "open",
+        "title": "振り返り: 型安全の放棄（as any[]）",
+        "body": "DB クエリ結果の型を `as any[]` で打ち消しており、後続の不要な `Array.isArray` 分岐まで誘発しています。"
+      },
+      {
+        "file": "workbench/services/masteryQuery.ts",
+        "line": 14,
+        "phase": "signal",
+        "title": "振り返り: 空 catch による異常の握りつぶし",
+        "body": "DB 接続エラーも Zod スキーマ破壊もすべて空の `catch` で吸い込み、正常な「復習対象0件 (`[]`)」として偽装しています。"
+      },
+      {
+        "file": "workbench/services/masteryQuery.ts",
+        "line": 15,
+        "phase": "diagnosis",
+        "title": "診断（L1-01）: サイレント障害の温床",
+        "body": "呼び出し元や監視は失敗に一切気づけず、学習者の復習キューが永遠に空のまま放置されます。"
+      },
+      {
+        "file": "workbench/services/masteryQuery.ts",
+        "line": 13,
+        "phase": "fix",
+        "title": "修正方針: 不要な防御と空 catch を撤去し例外を伝播",
+        "body": "`as any[]`・不要な `Array.isArray`・空 `catch` をすべて削除し、スキーマ検証や DB 例外を上位エラー境界へ正しく伝播させます。"
+      }
+    ],
+    "fixPreview": {
+      "promptTemplate": "workbench/services/masteryQuery.ts の L1-01（過剰防御とエラー握りつぶし）を修正してください。`as any[]`・不要な `Array.isArray` チェック・例外を `[]` に握りつぶす `try/catch` を削除し、DB 例外と Zod 検証エラーを上位のエラーミドルウェアへそのまま伝播させてください。",
+      "afterCode": "export async function listDueDojoPatterns(db: DbClient, nowIso: string): Promise<MasteryRecord[]> {\n  const rows = await db.all(\n    \"SELECT * FROM mastery WHERE guided_clears >= 2 AND (next_review_at IS NULL OR next_review_at <= ?)\",\n    [nowIso]\n  );\n  return rows.map((row) => MasteryRecordSchema.parse(row));\n}"
+    },
+    "guidedHints": [
+      {
+        "level": 1,
+        "title": "データフローと入出力境界",
+        "body": "DB 取得またはスキーマ検証が失敗したときに、呼び出し元（API ハンドラ）へ何が返るかを確認してください。"
+      },
+      {
+        "level": 2,
+        "title": "対象関数と確認観点",
+        "body": "`listDueDojoPatterns` の `try/catch` と `as any[]` の必要性を問い直してください。失敗と「0件」を区別できますか？"
+      },
+      {
+        "level": 3,
+        "title": "問題行・原則・修正方針",
+        "body": "5〜16行目が L1-01（過剰防御とエラー握りつぶし）です。`as any[]`・不要な配列チェック・空 `catch` の `return []` をすべて削除してください。"
+      }
+    ],
+    "groundTruth": [
+      {
+        "patternId": "L1-01",
+        "file": "workbench/services/masteryQuery.ts",
+        "startLine": 5,
+        "endLine": 16,
+        "explanation": "`as any[]` による型回避と不要な `Array.isArray` 防御に加え、空の `catch` で DB 障害や Zod スキーマ違反をすべて `[]` へ握りつぶしており、異常を「復習対象0件」と誤認させてしまう。",
+        "fixSuggestion": "不要な `as any[]`・過剰防御・空の `try/catch` を削除し、DB エラーや検証失敗を呼び出し元のエラー境界へそのまま伝播させる。"
+      }
+    ]
+  },
+  {
+    "id": "sess-dojo-thin-wrapper",
+    "featureTitle": "パターン一覧取得サービスの変更監査（Dojo）",
+    "summary": "定着確認用の Dojo（ヒントなし・予測ロック）課題です。変更された差分を読み、問題箇所・原則（または欠陥なし）を自力で特定して予測をロックしてください。",
+    "mode": "dojo",
+    "dataflowMermaid": "flowchart LR\n  A[\"GET /api/patterns\"] --> B[\"patternCatalogLoader.ts\"]\n  B --> C[\"PatternStore.findAllOrdered()\"]\n  C --> D[\"PatternCard[] 返却\"]",
+    "deterministicChecks": [
+      {
+        "tool": "typecheck",
+        "status": "passed",
+        "summary": "tsc --noEmit: 型エラー 0 件で通過"
+      },
+      {
+        "tool": "linter",
+        "status": "passed",
+        "summary": "oxlint: 構文警告なし"
+      },
+      {
+        "tool": "test",
+        "status": "passed",
+        "summary": "vitest: 既存ユニットテスト通過"
+      },
+      {
+        "tool": "smell-scan",
+        "status": "warning",
+        "summary": "差分内に人手での設計・品質監査が必要な変更が含まれます"
+      }
+    ],
+    "files": [
+      {
+        "path": "workbench/services/patternCatalogLoader.ts",
+        "importance": "critical",
+        "triageReason": "パターン一覧を取得するサービスモジュール。",
+        "diff": "--- a/workbench/services/patternCatalogLoader.ts\n+++ b/workbench/services/patternCatalogLoader.ts\n@@ -1,6 +1,14 @@\n import type { PatternCard } from \"../shared/types\";\n import type { PatternStore } from \"../db/types\";\n \n-export async function listPatternCatalog(store: PatternStore): Promise<readonly PatternCard[]> {\n+function invokePatternStoreQuery(store: PatternStore): Promise<readonly PatternCard[]> {\n   return store.findAllOrdered();\n }\n+\n+async function delegatePatternCatalogFetch(store: PatternStore): Promise<readonly PatternCard[]> {\n+  return invokePatternStoreQuery(store);\n+}\n+\n+export async function listPatternCatalog(store: PatternStore): Promise<readonly PatternCard[]> {\n+  return delegatePatternCatalogFetch(store);\n+}",
+        "highlightRange": {
+          "startLine": 4,
+          "endLine": 13
+        }
+      },
+      {
+        "path": "workbench/package-lock.json",
+        "importance": "boilerplate",
+        "triageReason": "開発依存の自動生成ロックファイル更新。機能ロジックなし。",
+        "diff": "--- a/workbench/package-lock.json\n+++ b/workbench/package-lock.json\n@@ -904,4 +904,4 @@\n     \"node_modules/vitest\": {\n-      \"version\": \"3.1.0\",\n+      \"version\": \"3.1.1\",\n       \"dev\": true\n     }"
+      }
+    ],
+    "primaryPatternIds": [
+      "L1-04"
+    ],
+    "candidatePatternIds": [],
+    "learnAnnotations": [
+      {
+        "file": "workbench/services/patternCatalogLoader.ts",
+        "line": 4,
+        "phase": "open",
+        "title": "振り返り: 新規追加関数の責務を確認",
+        "body": "`invokePatternStoreQuery` は `store` を受け取って `store.findAllOrdered()` をそのまま返すだけで、検証も変換も行っていません。"
+      },
+      {
+        "file": "workbench/services/patternCatalogLoader.ts",
+        "line": 8,
+        "phase": "signal",
+        "title": "振り返り: 単一呼び出し元の2重目横流しラッパー",
+        "body": "`delegatePatternCatalogFetch` も非公開かつ呼び出し元が1箇所だけで、さらに `async` だけ付けて中継しています。"
+      },
+      {
+        "file": "workbench/services/patternCatalogLoader.ts",
+        "line": 13,
+        "phase": "diagnosis",
+        "title": "診断（L1-04）: 追跡コストだけを増やす過剰抽象化",
+        "body": "既存の公開関数 `listPatternCatalog`（これは公開契約なので維持対象）の内側に不要な2段ラッパーが挟まっただけです。"
+      },
+      {
+        "file": "workbench/services/patternCatalogLoader.ts",
+        "line": 12,
+        "phase": "fix",
+        "title": "修正方針: 非公開の中継関数を削除し直接呼び出す",
+        "body": "公開シグネチャ `listPatternCatalog` はそのまま保ちつつ、内部から直接 `store.findAllOrdered()` を返す元のシンプルな構造へ戻します。"
+      }
+    ],
+    "fixPreview": {
+      "promptTemplate": "workbench/services/patternCatalogLoader.ts の L1-04（1箇所からしか呼ばれない過剰抽象化・横流しラッパー）を解消してください。変換も検証も行わない非公開ラッパー `invokePatternStoreQuery` と `delegatePatternCatalogFetch` を削除し、既存の公開関数 `listPatternCatalog` から直接 `store.findAllOrdered()` を返してください。",
+      "afterCode": "export async function listPatternCatalog(store: PatternStore): Promise<readonly PatternCard[]> {\n  return store.findAllOrdered();\n}"
+    },
+    "guidedHints": [
+      {
+        "level": 1,
+        "title": "データフローと入出力境界",
+        "body": "`listPatternCatalog` から `store.findAllOrdered()` までの呼び出しチェーンを辿り、途中の関数が何かデータ変換や制約チェックをしているか確認してください。"
+      },
+      {
+        "level": 2,
+        "title": "対象関数と確認観点",
+        "body": "`invokePatternStoreQuery` と `delegatePatternCatalogFetch` は他ファイルから呼ばれていますか？引数をそのまま転送しているだけではありませんか？"
+      },
+      {
+        "level": 3,
+        "title": "問題行・原則・修正方針",
+        "body": "4〜13行目が L1-04（過剰抽象化・横流しラッパー）です。2つの非公開中継関数を削除し、`listPatternCatalog` から直接 `store.findAllOrdered()` を返してください。"
+      }
+    ],
+    "groundTruth": [
+      {
+        "patternId": "L1-04",
+        "file": "workbench/services/patternCatalogLoader.ts",
+        "startLine": 4,
+        "endLine": 13,
+        "explanation": "他から一切呼ばれない非公開関数 `invokePatternStoreQuery` と `delegatePatternCatalogFetch` が、型変換も検証も行わず引数をそのまま転送する2重の横流しラッパーになっており、可読性と追跡性だけを低下させている。",
+        "fixSuggestion": "2つの非公開ラッパーを削除し、公開シグネチャ `listPatternCatalog` は維持したまま直接 `store.findAllOrdered()` を返すように簡素化する。"
+      }
+    ]
+  }
+]
