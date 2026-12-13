@@ -1,20 +1,26 @@
 import { z } from "zod";
+import rawChallenges from "../../atlas/challenges.json";
 import rawPatterns from "../../atlas/patterns.json";
 import rawSessions from "../../samples/sessions.json";
 import {
   PatternCardSchema,
+  SabotageChallengeSchema,
   SessionBundleSchema,
   type MasteryRecord,
   type PatternCard,
+  type SabotageChallenge,
   type SessionBundle,
 } from "../shared/types";
 import { createInitialMasteryRecords } from "./domain";
 
 const PatternListSchema = z.array(PatternCardSchema);
 const SessionListSchema = z.array(SessionBundleSchema);
+const ChallengeListSchema = z.array(SabotageChallengeSchema);
 
 let cachedPatterns: readonly PatternCard[] | null = null;
 let cachedSessions: readonly SessionBundle[] | null = null;
+let cachedChallenges: readonly SabotageChallenge[] | null = null;
+let cachedChallengeMap: ReadonlyMap<string, SabotageChallenge> | null = null;
 
 export function loadBundledPatterns(): readonly PatternCard[] {
   if (cachedPatterns === null) {
@@ -28,6 +34,23 @@ export function loadBundledSessions(): readonly SessionBundle[] {
     cachedSessions = SessionListSchema.parse(rawSessions);
   }
   return cachedSessions;
+}
+
+export function loadBundledChallenges(): readonly SabotageChallenge[] {
+  if (cachedChallenges === null) {
+    cachedChallenges = ChallengeListSchema.parse(rawChallenges);
+  }
+  return cachedChallenges;
+}
+
+export function findBundledChallenge(
+  patternId: string,
+): SabotageChallenge | undefined {
+  if (cachedChallengeMap === null) {
+    const list = loadBundledChallenges();
+    cachedChallengeMap = new Map(list.map((item) => [item.patternId, item]));
+  }
+  return cachedChallengeMap.get(patternId);
 }
 
 export interface SeedPayload {

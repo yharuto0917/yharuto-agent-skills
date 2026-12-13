@@ -58,6 +58,49 @@ async function createTablesIfMissing(): Promise<void> {
   `);
 }
 
+function chunkRows<T>(rows: readonly T[], chunkSize: number): T[][] {
+  const chunks: T[][] = [];
+  for (let idx = 0; idx < rows.length; idx += chunkSize) {
+    chunks.push(rows.slice(idx, idx + chunkSize));
+  }
+  return chunks;
+}
+
+// Keep each batch well below Cloudflare D1's 100-bind-parameter limit:
+// patterns = 5 cols * 15 = 75 params; mastery = 10 cols * 8 = 80 params.
+const PATTERN_BATCH_SIZE = 15;
+const MASTERY_BATCH_SIZE = 8;
+
+async function upsertPatternRows(
+  rows: ReturnType<typeof buildSeedPayload>["patternRows"],
+): Promise<void> {
+  for (const batch of chunkRows(rows, PATTERN_BATCH_SIZE)) {
+    await db
+      .insert(patterns)
+      .values(batch)
+      .onConflictDoUpdate({
+        target: patterns.id,
+        set: {
+          level: sql`excluded.level`,
+          lens: sql`excluded.lens`,
+          title: sql`excluded.title`,
+          payloadJson: sql`excluded.payload_json`,
+        },
+      });
+  }
+}
+
+async function ensureMasteryRows(
+  rows: ReturnType<typeof buildSeedPayload>["masteryRows"],
+): Promise<void> {
+  for (const batch of chunkRows(rows, MASTERY_BATCH_SIZE)) {
+    await db
+      .insert(mastery)
+      .values(batch)
+      .onConflictDoNothing({ target: mastery.patternId });
+  }
+}
+
 let bootstrapPromise: Promise<void> | null = null;
 
 async function runBootstrap(): Promise<void> {
@@ -65,21 +108,8 @@ async function runBootstrap(): Promise<void> {
 
   const payload = buildSeedPayload("demo");
 
-  const [patternCountRow] = await db.select({ value: count() }).from(patterns);
-  const existingPatternCount = patternCountRow?.value ?? 0;
-  if (existingPatternCount < payload.patternRows.length) {
-    for (const row of payload.patternRows) {
-      await db.insert(patterns).values(row).onConflictDoNothing();
-    }
-  }
-
-  const [masteryCountRow] = await db.select({ value: count() }).from(mastery);
-  const existingMasteryCount = masteryCountRow?.value ?? 0;
-  if (existingMasteryCount < payload.masteryRows.length) {
-    for (const row of payload.masteryRows) {
-      await db.insert(mastery).values(row).onConflictDoNothing();
-    }
-  }
+  await upsertPatternRows(payload.patternRows);
+  await ensureMasteryRows(payload.masteryRows);
 
   const [sessionCountRow] = await db.select({ value: count() }).from(sessions);
   const existingSessionCount = sessionCountRow?.value ?? 0;
@@ -107,11 +137,9 @@ export async function resetSeededMastery(mode: "demo" | "zero"): Promise<void> {
   await db.delete(attempts);
   await db.delete(mastery);
 
-  for (const row of payload.patternRows) {
-    await db.insert(patterns).values(row).onConflictDoNothing();
-  }
-  for (const row of payload.masteryRows) {
-    await db.insert(mastery).values(row);
+  await upsertPatternRows(payload.patternRows);
+  for (const batch of chunkRows(payload.masteryRows, MASTERY_BATCH_SIZE)) {
+    await db.insert(mastery).values(batch);
   }
   for (const row of payload.sessionRows) {
     await db.insert(sessions).values(row).onConflictDoNothing();

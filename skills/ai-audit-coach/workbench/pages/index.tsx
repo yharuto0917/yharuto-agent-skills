@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type JSX } from "react";
 import { z } from "zod";
 import type {
+  PatternLevel,
   PatternWithMastery,
   PublicSessionDetail,
   SessionMode,
@@ -16,8 +17,11 @@ import { IconAlert, IconCheck } from "./_components/Icons";
 import { LearnActionPanel } from "./_components/LearnActionPanel";
 import { PatternCardView } from "./_components/PatternCardView";
 import {
+  LEVEL_LABELS,
   MODE_LABELS,
+  SHORT_LEVEL_LABELS,
   getModeBadgeClass,
+  matchesPatternQuery,
   parseApiError,
 } from "./_components/types";
 import type { Props } from "./index.server";
@@ -54,7 +58,18 @@ function pickInitialLeftTab(session: PublicSessionDetail | null): string {
   if (session.groundTruth !== null) {
     return session.groundTruth[0]?.patternId ?? "NONE";
   }
-  return session.eligibleDojoPatternIds[0] ?? "NONE";
+  return "NONE";
+}
+
+function pickInitialDojoPrediction(session: PublicSessionDetail | null): string {
+  if (!session) {
+    return "NONE";
+  }
+  return (
+    session.latestAttempt?.selectedPatternId ??
+    session.eligibleDojoPatternIds[0] ??
+    "NONE"
+  );
 }
 
 function getDeterministicBadgeClass(status: "passed" | "failed" | "warning"): string {
@@ -84,6 +99,13 @@ export default function WorkbenchPage(props: Props): JSX.Element {
   const [leftTabId, setLeftTabId] = useState<string>(
     pickInitialLeftTab(props.activeSession),
   );
+  const [onlyIncompleteSessions, setOnlyIncompleteSessions] =
+    useState<boolean>(false);
+  const [dojoRefLevel, setDojoRefLevel] = useState<"all" | PatternLevel>("all");
+  const [dojoRefSearch, setDojoRefSearch] = useState<string>("");
+  const [dojoPredictedPatternId, setDojoPredictedPatternId] = useState<string>(
+    pickInitialDojoPrediction(props.activeSession),
+  );
   const [loadingSessionId, setLoadingSessionId] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(
     props.initialLoadError,
@@ -98,6 +120,9 @@ export default function WorkbenchPage(props: Props): JSX.Element {
     setActiveFilePath(pickDefaultFile(props.activeSession));
     setSelectedLine(null);
     setLeftTabId(pickInitialLeftTab(props.activeSession));
+    setDojoRefLevel("all");
+    setDojoRefSearch("");
+    setDojoPredictedPatternId(pickInitialDojoPrediction(props.activeSession));
     setErrorBanner(props.initialLoadError);
   }, [props.sessions, props.activeSession, props.patterns, props.initialLoadError]);
 
@@ -112,6 +137,11 @@ export default function WorkbenchPage(props: Props): JSX.Element {
     [patterns],
   );
 
+  const incompleteSessionCount = useMemo(
+    () => sessions.filter((s) => s.status !== "completed").length,
+    [sessions],
+  );
+
   const sessionsByMode = useMemo(() => {
     const groups: Record<SessionMode, SessionSummary[]> = {
       learn: [],
@@ -119,10 +149,17 @@ export default function WorkbenchPage(props: Props): JSX.Element {
       dojo: [],
     };
     for (const s of sessions) {
+      if (
+        onlyIncompleteSessions &&
+        s.status === "completed" &&
+        s.id !== activeSession?.id
+      ) {
+        continue;
+      }
       groups[s.mode].push(s);
     }
     return groups;
-  }, [sessions]);
+  }, [sessions, onlyIncompleteSessions, activeSession?.id]);
 
   const handleSelectSession = async (sessionId: string): Promise<void> => {
     if (activeSession?.id === sessionId) {
@@ -160,6 +197,9 @@ export default function WorkbenchPage(props: Props): JSX.Element {
       setActiveFilePath(pickDefaultFile(loaded));
       setSelectedLine(null);
       setLeftTabId(pickInitialLeftTab(loaded));
+      setDojoRefLevel("all");
+      setDojoRefSearch("");
+      setDojoPredictedPatternId(pickInitialDojoPrediction(loaded));
 
       if (typeof window !== "undefined") {
         const url = new URL(window.location.href);
@@ -281,6 +321,59 @@ export default function WorkbenchPage(props: Props): JSX.Element {
     return new Set(activeSession.groundTruth.map((item) => item.patternId));
   }, [activeSession]);
 
+  const isActiveUncompletedDojo =
+    activeSession !== null &&
+    activeSession.mode === "dojo" &&
+    activeSession.groundTruth === null;
+
+  const dojoLevelCounts = useMemo(() => {
+    const counts: Record<PatternLevel, number> = { 1: 0, 2: 0, 3: 0, 4: 0 };
+    if (!activeSession) {
+      return counts;
+    }
+    for (const pid of activeSession.eligibleDojoPatternIds) {
+      const lvl = patternsMap.get(pid)?.level;
+      if (lvl) {
+        counts[lvl] += 1;
+      }
+    }
+    return counts;
+  }, [activeSession, patternsMap]);
+
+  const filteredDojoRefIds = useMemo(() => {
+    if (!activeSession) {
+      return [] as string[];
+    }
+    return activeSession.eligibleDojoPatternIds.filter((pid) => {
+      const card = patternsMap.get(pid);
+      if (!card) {
+        return (
+          dojoRefLevel === "all" &&
+          pid.toLowerCase().includes(dojoRefSearch.trim().toLowerCase())
+        );
+      }
+      if (dojoRefLevel !== "all" && card.level !== dojoRefLevel) {
+        return false;
+      }
+      return matchesPatternQuery(card, dojoRefSearch);
+    });
+  }, [activeSession, patternsMap, dojoRefLevel, dojoRefSearch]);
+
+  const groupedDojoRefByLevel = useMemo(() => {
+    const groups: Record<PatternLevel, string[]> = { 1: [], 2: [], 3: [], 4: [] };
+    for (const pid of filteredDojoRefIds) {
+      const lvl = patternsMap.get(pid)?.level ?? 1;
+      groups[lvl].push(pid);
+    }
+    return groups;
+  }, [filteredDojoRefIds, patternsMap]);
+
+  const isLeftTabFilteredOutInDojo =
+    isActiveUncompletedDojo &&
+    leftTabId !== "NONE" &&
+    leftTabId.length > 0 &&
+    !filteredDojoRefIds.includes(leftTabId);
+
   const selectedLeftPattern =
     leftTabId !== "NONE" ? patternsMap.get(leftTabId) ?? null : null;
 
@@ -296,6 +389,20 @@ export default function WorkbenchPage(props: Props): JSX.Element {
       )}
 
       <section className="wb-session-strip" aria-label="学習セッション選択">
+        <div className="wb-session-strip-head">
+          <span className="wb-muted">
+            セッション一覧（未完了 {incompleteSessionCount} / 全 {sessions.length}件）
+          </span>
+          <button
+            type="button"
+            className="wb-pill-btn"
+            aria-pressed={onlyIncompleteSessions}
+            onClick={() => setOnlyIncompleteSessions((prev) => !prev)}
+          >
+            {onlyIncompleteSessions ? "未完了のみ表示中" : "未完了のみ"}
+          </button>
+        </div>
+
         <div className="wb-session-groups">
           {(["learn", "guided", "dojo"] as const).map((modeKey) => {
             const groupSessions = sessionsByMode[modeKey];
@@ -308,40 +415,46 @@ export default function WorkbenchPage(props: Props): JSX.Element {
                   </span>
                 </div>
                 <div className="wb-session-list">
-                  {groupSessions.map((item) => {
-                    const isSelected = activeSession?.id === item.id;
-                    const isBusy = loadingSessionId === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        className="wb-session-tab"
-                        aria-pressed={isSelected}
-                        disabled={isBusy}
-                        onClick={() => void handleSelectSession(item.id)}
-                      >
-                        <span className="wb-session-tab-title">
-                          {isBusy ? "読込中..." : item.featureTitle}
-                        </span>
-                        <span
-                          className={
-                            item.status === "completed"
-                              ? "wb-badge wb-badge-good"
-                              : getModeBadgeClass(item.mode)
-                          }
+                  {groupSessions.length === 0 ? (
+                    <span className="wb-muted" style={{ padding: "4px 2px" }}>
+                      該当セッションなし
+                    </span>
+                  ) : (
+                    groupSessions.map((item) => {
+                      const isSelected = activeSession?.id === item.id;
+                      const isBusy = loadingSessionId === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          className="wb-session-tab"
+                          aria-pressed={isSelected}
+                          disabled={isBusy}
+                          onClick={() => void handleSelectSession(item.id)}
                         >
-                          {item.status === "completed" ? (
-                            <>
-                              <IconCheck size={12} />
-                              <span>完了</span>
-                            </>
-                          ) : (
-                            <span>未完了</span>
-                          )}
-                        </span>
-                      </button>
-                    );
-                  })}
+                          <span className="wb-session-tab-title">
+                            {isBusy ? "読込中..." : item.featureTitle}
+                          </span>
+                          <span
+                            className={
+                              item.status === "completed"
+                                ? "wb-badge wb-badge-good"
+                                : getModeBadgeClass(item.mode)
+                            }
+                          >
+                            {item.status === "completed" ? (
+                              <>
+                                <IconCheck size={12} />
+                                <span>完了</span>
+                              </>
+                            ) : (
+                              <span>未完了</span>
+                            )}
+                          </span>
+                        </button>
+                      );
+                    })
+                  )}
                 </div>
               </div>
             );
@@ -404,42 +517,155 @@ export default function WorkbenchPage(props: Props): JSX.Element {
                     ? "候補パターン比較 (3仮説から特定)"
                     : activeSession.groundTruth !== null
                       ? "Dojo 解答パターンカード"
-                      : "Dojo 参照カード（解禁済みパターン＋Clean）"}
+                      : "Dojo 参照カードピッカー（解禁済み＋Clean）"}
               </h2>
 
-              <div className="wb-tabs" role="tablist" aria-label="パターン切替">
-                {leftPanePatternIds.map((pid) => {
-                  const isTruth = groundTruthPatternSet.has(pid);
-                  return (
+              {!isActiveUncompletedDojo ? (
+                <div className="wb-tabs" role="tablist" aria-label="パターン切替">
+                  {leftPanePatternIds.map((pid) => {
+                    const isTruth = groundTruthPatternSet.has(pid);
+                    return (
+                      <button
+                        key={pid}
+                        type="button"
+                        role="tab"
+                        aria-selected={leftTabId === pid}
+                        className="wb-tab-btn"
+                        onClick={() => setLeftTabId(pid)}
+                      >
+                        <span className="wb-mono">{pid}</span>
+                        {isTruth && (
+                          <span className="wb-badge wb-badge-good">正解</span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <span className="wb-badge wb-badge-mono">
+                  解禁 {activeSession.eligibleDojoPatternIds.length}件
+                </span>
+              )}
+            </div>
+
+            {isActiveUncompletedDojo && (
+              <div
+                className="wb-dojo-picker"
+                role="region"
+                aria-label="Dojo 参照パターンピッカー"
+              >
+                <div className="wb-picker-row">
+                  <div
+                    className="wb-pill-group"
+                    role="group"
+                    aria-label="Dojo参照観点フィルタ"
+                  >
                     <button
-                      key={pid}
                       type="button"
-                      role="tab"
-                      aria-selected={leftTabId === pid}
-                      className="wb-tab-btn"
-                      onClick={() => setLeftTabId(pid)}
+                      className="wb-pill-btn"
+                      aria-pressed={dojoRefLevel === "all"}
+                      onClick={() => setDojoRefLevel("all")}
                     >
-                      <span className="wb-mono">{pid}</span>
-                      {isTruth && (
-                        <span className="wb-badge wb-badge-good">正解</span>
-                      )}
+                      すべて ({activeSession.eligibleDojoPatternIds.length})
                     </button>
-                  );
-                })}
-                {activeSession.mode === "dojo" &&
-                  activeSession.groundTruth === null && (
+                    {([1, 2, 3, 4] as const).map((lvl) => (
+                      <button
+                        key={lvl}
+                        type="button"
+                        className="wb-pill-btn"
+                        aria-pressed={dojoRefLevel === lvl}
+                        onClick={() => setDojoRefLevel(lvl)}
+                      >
+                        {SHORT_LEVEL_LABELS[lvl]} ({dojoLevelCounts[lvl]})
+                      </button>
+                    ))}
+                  </div>
+
+                  <input
+                    type="search"
+                    className="wb-input wb-picker-search"
+                    value={dojoRefSearch}
+                    placeholder="解禁済みパターンをID・キーワードで検索..."
+                    aria-label="Dojo参照パターン検索"
+                    onChange={(e) => setDojoRefSearch(e.target.value)}
+                  />
+                </div>
+
+                <div className="wb-picker-row">
+                  <select
+                    className="wb-select"
+                    style={{ flex: 1, minWidth: "200px" }}
+                    value={leftTabId}
+                    aria-label="Dojo参照カード選択"
+                    onChange={(e) => setLeftTabId(e.target.value)}
+                  >
+                    <option value="NONE">
+                      中立ガイド / 欠陥なし (Clean Diff) 基準
+                    </option>
+                    {isLeftTabFilteredOutInDojo && (
+                      <optgroup label="表示中のカード（絞り込み条件外）">
+                        <option value={leftTabId}>
+                          {leftTabId}:{" "}
+                          {patternsMap.get(leftTabId)?.title ?? leftTabId}
+                        </option>
+                      </optgroup>
+                    )}
+                    {([1, 2, 3, 4] as const).map((lvl) => {
+                      const ids = groupedDojoRefByLevel[lvl];
+                      if (ids.length === 0) {
+                        return null;
+                      }
+                      return (
+                        <optgroup key={lvl} label={LEVEL_LABELS[lvl]}>
+                          {ids.map((pid) => {
+                            const card = patternsMap.get(pid);
+                            return (
+                              <option key={pid} value={pid}>
+                                {pid}: {card ? card.title : pid}
+                              </option>
+                            );
+                          })}
+                        </optgroup>
+                      );
+                    })}
+                  </select>
+
+                  {leftTabId !== "NONE" && (
                     <button
                       type="button"
-                      role="tab"
-                      aria-selected={leftTabId === "NONE"}
-                      className="wb-tab-btn"
+                      className="wb-btn wb-btn-sm"
                       onClick={() => setLeftTabId("NONE")}
                     >
-                      欠陥なし (Clean Diff)
+                      中立ガイドへ戻す
                     </button>
                   )}
+
+                  <button
+                    type="button"
+                    className={
+                      dojoPredictedPatternId === leftTabId
+                        ? "wb-btn wb-btn-sm"
+                        : "wb-btn wb-btn-dojo wb-btn-sm"
+                    }
+                    disabled={activeSession.status === "completed"}
+                    onClick={() => setDojoPredictedPatternId(leftTabId)}
+                  >
+                    {dojoPredictedPatternId === leftTabId ? (
+                      <>
+                        <IconCheck />
+                        <span>予測フォーム反映済</span>
+                      </>
+                    ) : (
+                      <span>
+                        {leftTabId === "NONE"
+                          ? "Clean Diff を予測に反映"
+                          : `${leftTabId} を予測にセット`}
+                      </span>
+                    )}
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
 
             <div className="wb-pane-body">
               {leftTabId === "NONE" &&
@@ -518,6 +744,9 @@ export default function WorkbenchPage(props: Props): JSX.Element {
                 patternsMap={patternsMap}
                 selectedFile={activeFilePath}
                 selectedLine={selectedLine}
+                selectedPatternId={dojoPredictedPatternId}
+                onSelectPatternId={(pid) => setDojoPredictedPatternId(pid)}
+                onInspectPattern={(pid) => setLeftTabId(pid)}
                 onSelectFile={(path) => setActiveFilePath(path)}
                 onSelectLine={(line) => setSelectedLine(line)}
                 onSubmitted={handleAuditSubmitted}

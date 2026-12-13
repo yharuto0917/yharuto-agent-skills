@@ -1,5 +1,12 @@
 import { z } from "zod";
 
+export const PatternIdSchema = z
+  .string()
+  .regex(/^L[1-4]-(?:0[1-9]|[1-9][0-9])$/, {
+    message: "Pattern ID must match L1-01..L4-99 format",
+  });
+export type PatternId = z.infer<typeof PatternIdSchema>;
+
 export const PatternLevelSchema = z.union([
   z.literal(1),
   z.literal(2),
@@ -15,6 +22,85 @@ export const PatternLensSchema = z.enum([
   "testing",
 ]);
 export type PatternLens = z.infer<typeof PatternLensSchema>;
+
+export const PatternClusterSchema = z.enum([
+  "1A",
+  "1B",
+  "1C",
+  "2A",
+  "2B",
+  "2C",
+  "2D",
+  "3A",
+  "3B",
+  "3C",
+  "3D",
+  "3E",
+  "4A",
+  "4B",
+  "4C",
+]);
+export type PatternCluster = z.infer<typeof PatternClusterSchema>;
+
+export const PatternTierSchema = z.enum(["core", "specialized"]);
+export type PatternTier = z.infer<typeof PatternTierSchema>;
+
+export const PatternTrackSchema = z.enum([
+  "core",
+  "frontend",
+  "backend-db",
+  "runtime",
+  "supply-chain",
+]);
+export type PatternTrack = z.infer<typeof PatternTrackSchema>;
+
+export const ApplicableLayerSchema = z.enum([
+  "api",
+  "ui",
+  "domain",
+  "db",
+  "test",
+  "deps",
+  "ci",
+]);
+export type ApplicableLayer = z.infer<typeof ApplicableLayerSchema>;
+
+export const DetectionStrategySchema = z.enum([
+  "auto",
+  "heuristic",
+  "semantic",
+]);
+export type DetectionStrategy = z.infer<typeof DetectionStrategySchema>;
+
+export const ContrastLanguageSchema = z.enum([
+  "typescript",
+  "tsx",
+  "python",
+  "go",
+  "rust",
+  "sql",
+  "json",
+  "yaml",
+  "bash",
+  "hcl",
+]);
+export type ContrastLanguage = z.infer<typeof ContrastLanguageSchema>;
+
+export const PatternEvidenceSchema = z.object({
+  standards: z.array(z.string().min(1)).optional(),
+  empirical: z.array(z.string().min(1)).optional(),
+  internalGuidelines: z.array(z.string().min(1)).optional(),
+});
+export type PatternEvidence = z.infer<typeof PatternEvidenceSchema>;
+
+export const PatternLinterRulesSchema = z.object({
+  oxlint: z.record(z.string(), z.unknown()).optional(),
+  eslint: z
+    .union([z.array(z.string()), z.record(z.string(), z.unknown())])
+    .optional(),
+  ruff: z.array(z.string().min(1)).optional(),
+});
+export type PatternLinterRules = z.infer<typeof PatternLinterRulesSchema>;
 
 export const ThoughtTraceStepSchema = z.object({
   step: z.number().int().positive(),
@@ -46,9 +132,12 @@ export const PrimarySourceSchema = z.object({
 export type PrimarySource = z.infer<typeof PrimarySourceSchema>;
 
 export const PatternCardSchema = z.object({
-  id: z.string().min(1),
+  id: PatternIdSchema,
   level: PatternLevelSchema,
   lens: PatternLensSchema,
+  cluster: PatternClusterSchema.optional(),
+  tier: PatternTierSchema.optional(),
+  track: PatternTrackSchema.optional(),
   title: z.string().min(1),
   summary: z.string().min(1),
   why: z.object({
@@ -73,8 +162,35 @@ export const PatternCardSchema = z.object({
     thoughtTrace: z.array(ThoughtTraceStepSchema),
     fixPrompt: z.string().min(1),
   }),
+  applicableLayers: z.array(ApplicableLayerSchema).optional(),
+  keywords: z.array(z.string().min(1)).optional(),
+  detectionStrategy: DetectionStrategySchema.optional(),
+  evidence: PatternEvidenceSchema.optional(),
+  linterRules: PatternLinterRulesSchema.optional(),
 });
 export type PatternCard = z.infer<typeof PatternCardSchema>;
+
+export const SabotageChallengeSchema = z
+  .object({
+    patternId: PatternIdSchema,
+    featureTitle: z.string().min(1),
+    summary: z.string().min(1),
+    file: z.string().min(1),
+    triageReason: z.string().min(1),
+    dataflowMermaid: z.string().min(1),
+    diff: z.string().min(1),
+    startLine: z.number().int().positive(),
+    endLine: z.number().int().positive(),
+    explanation: z.string().min(1),
+    fixSuggestion: z.string().min(1),
+    afterCode: z.string().min(1),
+    hintL1: z.string().min(1),
+    hintL2: z.string().min(1),
+  })
+  .refine((challenge) => challenge.startLine <= challenge.endLine, {
+    message: "startLine must be less than or equal to endLine",
+  });
+export type SabotageChallenge = z.infer<typeof SabotageChallengeSchema>;
 
 export const SessionModeSchema = z.enum(["learn", "guided", "dojo"]);
 export type SessionMode = z.infer<typeof SessionModeSchema>;

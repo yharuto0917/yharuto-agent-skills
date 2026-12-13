@@ -9,6 +9,7 @@ import type {
   PublicSessionDetail,
   RuleExportItem,
   RuleExportPayload,
+  SabotageChallenge,
   SessionBundle,
   SessionStatus,
   SubmitAuditPayload,
@@ -700,7 +701,7 @@ export function buildRuleExport(
     ...reviewSections.flatMap((section) => [section, ""]),
   ].join("\n");
 
-  const oxlintRules: Record<string, string> = {
+  const oxlintRules: Record<string, unknown> = {
     "no-empty": "error",
     eqeqeq: "error",
   };
@@ -717,6 +718,25 @@ export function buildRuleExport(
     if (ruffList) {
       for (const code of ruffList) {
         ruffCodes.add(code);
+      }
+    }
+
+    const card = selectedPatterns.find((p) => p.id === item.patternId);
+    if (card?.linterRules?.oxlint) {
+      for (const [ruleName, ruleConfig] of Object.entries(
+        card.linterRules.oxlint,
+      )) {
+        if (ruleName.trim().length > 0 && ruleConfig !== undefined) {
+          oxlintRules[ruleName] = ruleConfig;
+        }
+      }
+    }
+    if (card?.linterRules?.ruff) {
+      for (const code of card.linterRules.ruff) {
+        const trimmed = code.trim();
+        if (trimmed.length > 0) {
+          ruffCodes.add(trimmed);
+        }
       }
     }
   }
@@ -810,12 +830,11 @@ function buildNeutralDataflowMermaid(filePath: string): string {
 export function buildSabotageSession(
   pattern: PatternCard,
   now: Date = new Date(),
+  challenge?: SabotageChallenge,
 ): SessionBundle {
   const stamp = now.getTime().toString(36);
   const opaqueToken = createOpaqueToken();
   const id = `sess-dojo-${stamp}-${opaqueToken}`;
-  const firstTraceLine = pattern.workedExample.thoughtTrace[0]?.focusLine ?? 1;
-  const range = extractAddedLineRange(pattern.workedExample.diff, firstTraceLine);
 
   const boilerplateDiff = [
     "--- a/.void/routes.d.ts",
@@ -828,6 +847,103 @@ export function buildSabotageSession(
     " }",
   ].join("\n");
 
+  const deterministicChecks = [
+    {
+      tool: "typecheck",
+      status: "passed" as const,
+      summary: "tsc --noEmit passed (型エラーなし — 設計・意味レベルの欠陥は通過)",
+    },
+    {
+      tool: "test",
+      status: "passed" as const,
+      summary: "既存スモークテスト通過（エッジケース・セキュリティ観点は未検証）",
+    },
+  ];
+
+  if (challenge !== undefined) {
+    const challengeRange = {
+      startLine: challenge.startLine,
+      endLine: challenge.endLine,
+    };
+
+    return {
+      id,
+      featureTitle: challenge.featureTitle,
+      summary: challenge.summary,
+      mode: "dojo",
+      dataflowMermaid: challenge.dataflowMermaid,
+      deterministicChecks,
+      files: [
+        {
+          path: challenge.file,
+          importance: "critical",
+          triageReason: challenge.triageReason,
+          diff: challenge.diff,
+          highlightRange: challengeRange,
+        },
+        {
+          path: ".void/routes.d.ts",
+          importance: "boilerplate",
+          triageReason:
+            "フレームワーク自動生成の型宣言ファイルであり、手動ロジックを含まないため監査優先度は低です。",
+          diff: boilerplateDiff,
+        },
+      ],
+      primaryPatternIds: [pattern.id],
+      candidatePatternIds: [],
+      learnAnnotations: [
+        {
+          file: challenge.file,
+          line: challenge.startLine,
+          phase: "diagnosis",
+          title: `${pattern.id}: ${pattern.title}`,
+          body: challenge.explanation,
+        },
+        {
+          file: challenge.file,
+          line: challenge.endLine,
+          phase: "fix",
+          title: "推奨修正方針",
+          body: challenge.fixSuggestion,
+        },
+      ],
+      fixPreview: {
+        promptTemplate: challenge.fixSuggestion,
+        afterCode: challenge.afterCode,
+      },
+      guidedHints: [
+        {
+          level: 1,
+          title: "データフローと入出力境界",
+          body: challenge.hintL1,
+        },
+        {
+          level: 2,
+          title: "対象ファイルと確認観点",
+          body: challenge.hintL2,
+        },
+        {
+          level: 3,
+          title: "問題行・原則・修正方針",
+          body: `${pattern.id} (${pattern.title}): ${challenge.fixSuggestion}`,
+        },
+      ],
+      groundTruth: [
+        {
+          patternId: pattern.id,
+          file: challenge.file,
+          startLine: challenge.startLine,
+          endLine: challenge.endLine,
+          explanation: challenge.explanation,
+          fixSuggestion: challenge.fixSuggestion,
+        },
+      ],
+    };
+  }
+
+  const firstTraceLine = pattern.workedExample.thoughtTrace[0]?.focusLine ?? 1;
+  const range = extractAddedLineRange(pattern.workedExample.diff, firstTraceLine);
+
   return {
     id,
     featureTitle: `Sabotage Dojo: ${pattern.workedExample.file} の実装監査`,
@@ -835,18 +951,7 @@ export function buildSabotageSession(
       "AIエージェントが追加した差分に、習得済みカテゴリの欠陥が1箇所混入しています。ヒントなしで欠陥パターン・対象ファイル・問題行を予測ロックしてください。",
     mode: "dojo",
     dataflowMermaid: buildNeutralDataflowMermaid(pattern.workedExample.file),
-    deterministicChecks: [
-      {
-        tool: "typecheck",
-        status: "passed",
-        summary: "tsc --noEmit passed (型エラーなし — 設計・意味レベルの欠陥は通過)",
-      },
-      {
-        tool: "test",
-        status: "passed",
-        summary: "既存スモークテスト通過（エッジケース・セキュリティ観点は未検証）",
-      },
-    ],
+    deterministicChecks,
     files: [
       {
         path: pattern.workedExample.file,

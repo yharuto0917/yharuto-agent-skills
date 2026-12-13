@@ -12,7 +12,7 @@ export const loader = defineHandler(async (c) => {
   };
 });
 
-export const head = defineHead<Props>(() => ({
-  title: "アンチパターン図鑑 (20) | AI Audit Workbench",
+export const head = defineHead<Props>((_c, props) => ({
+  title: `アンチパターン図鑑 (${String(props.patterns.length)}) | AI Audit Workbench`,
   link: [{ rel: "icon", type: "image/svg+xml", href: "/favicon.svg" }],
 }));

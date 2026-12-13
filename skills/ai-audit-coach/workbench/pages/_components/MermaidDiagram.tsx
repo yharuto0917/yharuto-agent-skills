@@ -4,19 +4,19 @@ import { IconGraph } from "./Icons";
 type FlowDirection = "LR" | "TD";
 type NodeShape = "rect" | "diamond" | "round";
 
-interface ParsedNode {
+export interface ParsedNode {
   readonly id: string;
   label: string;
   shape: NodeShape;
 }
 
-interface ParsedEdge {
+export interface ParsedEdge {
   readonly from: string;
   readonly to: string;
   readonly label: string | null;
 }
 
-interface ParsedFlowchart {
+export interface ParsedFlowchart {
   readonly direction: FlowDirection;
   readonly nodes: readonly ParsedNode[];
   readonly edges: readonly ParsedEdge[];
@@ -61,6 +61,19 @@ function consumeBalancedBracket(
     if (ch === '"' || ch === "'") {
       inQuotes = true;
       quoteChar = ch;
+      continue;
+    }
+    if (openChar === closeChar) {
+      if (i === startIdx) {
+        depth = 1;
+        continue;
+      }
+      if (ch === closeChar) {
+        return {
+          content: unquote(line.slice(startIdx + 1, i)),
+          nextIdx: i + 1,
+        };
+      }
       continue;
     }
     if (ch === openChar) {
@@ -111,13 +124,24 @@ function parseNodeToken(
   } else if (ch === "{") {
     const inner = consumeBalancedBracket(line, idx, "{", "}");
     if (inner) {
-      return { id, label: inner.content, shape: "diamond", nextCursor: inner.nextIdx };
+      const cleaned =
+        line[idx + 1] === "{"
+          ? unquote(inner.content.replace(/^\{/, "").replace(/\}$/, ""))
+          : inner.content;
+      return { id, label: cleaned, shape: "diamond", nextCursor: inner.nextIdx };
     }
   } else if (ch === "(") {
     if (line[idx + 1] === "[") {
       const inner = consumeBalancedBracket(line, idx, "(", ")");
       if (inner) {
         const cleaned = inner.content.replace(/^\[/, "").replace(/\]$/, "");
+        return { id, label: unquote(cleaned), shape: "round", nextCursor: inner.nextIdx };
+      }
+    }
+    if (line[idx + 1] === "(") {
+      const inner = consumeBalancedBracket(line, idx, "(", ")");
+      if (inner) {
+        const cleaned = inner.content.replace(/^\(/, "").replace(/\)$/, "");
         return { id, label: unquote(cleaned), shape: "round", nextCursor: inner.nextIdx };
       }
     }
@@ -139,7 +163,30 @@ function parseEdgeOperator(
     idx += 1;
   }
 
-  const arrowMatch = /^(?:-\.+->|==+>|--+>|---+)/.exec(line.slice(idx));
+  const slice = line.slice(idx);
+
+  // 1. Inline-labeled edges: `-. label .->`, `-- label -->`, `== label ==>`
+  const inlineArrowPatterns: readonly RegExp[] = [
+    /^-\.(?![.>-])\s*(.+?)\s*\.-+>/,
+    /^-\.(?![.>-])\s*(.+?)\s*\.-+/,
+    /^==(?![=>])\s*(.+?)\s*==+>/,
+    /^--(?![->])\s*(.+?)\s*--+>/,
+    /^--(?![->])\s*(.+?)\s*---+/,
+  ];
+  for (const pattern of inlineArrowPatterns) {
+    const match = pattern.exec(slice);
+    if (match?.[1] !== undefined) {
+      const inlineLabel = unquote(match[1]);
+      return {
+        label: inlineLabel.length > 0 ? inlineLabel : null,
+        nextCursor: idx + match[0].length,
+      };
+    }
+  }
+
+  // 2. Bare arrows (with optional trailing `|label|`): `-->`, `-.->`, `==>`, `---`
+  const arrowMatch =
+    /^(?:<-\.+->|-\.+->|-\.+-|<==+>|==+>|===+|<--+>|--+>|---+)/.exec(slice);
   if (!arrowMatch) {
     return null;
   }
@@ -161,7 +208,7 @@ function parseEdgeOperator(
   return { label, nextCursor: idx };
 }
 
-function parseMermaidFlowchart(source: string): ParsedFlowchart {
+export function parseMermaidFlowchart(source: string): ParsedFlowchart {
   const lines = source
     .replace(/\r\n/g, "\n")
     .split("\n")

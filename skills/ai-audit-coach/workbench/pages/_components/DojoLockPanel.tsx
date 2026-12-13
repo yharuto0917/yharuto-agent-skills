@@ -1,5 +1,13 @@
-import { useEffect, useRef, useState, type FormEvent, type JSX } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type JSX,
+} from "react";
 import type {
+  PatternLevel,
   PatternWithMastery,
   PublicSessionDetail,
   SubmitAuditResponse,
@@ -7,9 +15,12 @@ import type {
 import { SubmitAuditResponseSchema } from "../../shared/types";
 import { IconAlert, IconCheck, IconCopy, IconLock } from "./Icons";
 import {
+  LEVEL_LABELS,
+  SHORT_LEVEL_LABELS,
   STAGE_LABELS,
   formatIsoDateJa,
   getStageBadgeClass,
+  matchesPatternQuery,
   parseApiError,
   useCopyFeedback,
 } from "./types";
@@ -19,6 +30,9 @@ export interface DojoLockPanelProps {
   readonly patternsMap: ReadonlyMap<string, PatternWithMastery>;
   readonly selectedFile: string;
   readonly selectedLine: number | null;
+  readonly selectedPatternId?: string;
+  readonly onSelectPatternId?: (patternId: string) => void;
+  readonly onInspectPattern?: (patternId: string) => void;
   readonly onSelectFile: (file: string) => void;
   readonly onSelectLine: (line: number | null) => void;
   readonly onSubmitted: (data: SubmitAuditResponse) => void;
@@ -29,15 +43,22 @@ export function DojoLockPanel({
   patternsMap,
   selectedFile,
   selectedLine,
+  selectedPatternId: controlledPatternId,
+  onSelectPatternId,
+  onInspectPattern,
   onSelectFile,
   onSelectLine,
   onSubmitted,
 }: DojoLockPanelProps): JSX.Element {
-  const [selectedPatternId, setSelectedPatternId] = useState<string>(
+  const [internalPatternId, setInternalPatternId] = useState<string>(
     session.latestAttempt?.selectedPatternId ??
       session.eligibleDojoPatternIds[0] ??
       "NONE",
   );
+  const [lensLevelFilter, setLensLevelFilter] = useState<"all" | PatternLevel>(
+    "all",
+  );
+  const [patternSearch, setPatternSearch] = useState<string>("");
   const [fixPrompt, setFixPrompt] = useState<string>(
     session.latestAttempt?.fixPrompt ?? "",
   );
@@ -46,15 +67,23 @@ export function DojoLockPanel({
   const [lastSubmitResult, setLastSubmitResult] =
     useState<SubmitAuditResponse | null>(null);
 
+  const selectedPatternId = controlledPatternId ?? internalPatternId;
+  const handleChangePatternId = (nextId: string): void => {
+    setInternalPatternId(nextId);
+    onSelectPatternId?.(nextId);
+  };
+
   const { copiedKey, copyError, copyText } = useCopyFeedback();
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    setSelectedPatternId(
+    setInternalPatternId(
       session.latestAttempt?.selectedPatternId ??
         session.eligibleDojoPatternIds[0] ??
         "NONE",
     );
+    setLensLevelFilter("all");
+    setPatternSearch("");
     setFixPrompt(session.latestAttempt?.fixPrompt ?? "");
     setErrorMsg(null);
     setLastSubmitResult(null);
@@ -67,6 +96,46 @@ export function DojoLockPanel({
   }, []);
 
   const isCompleted = session.status === "completed";
+
+  const filteredEligibleIds = useMemo(() => {
+    return session.eligibleDojoPatternIds.filter((pid) => {
+      const card = patternsMap.get(pid);
+      if (!card) {
+        return (
+          lensLevelFilter === "all" &&
+          pid.toLowerCase().includes(patternSearch.trim().toLowerCase())
+        );
+      }
+      if (lensLevelFilter !== "all" && card.level !== lensLevelFilter) {
+        return false;
+      }
+      return matchesPatternQuery(card, patternSearch);
+    });
+  }, [
+    session.eligibleDojoPatternIds,
+    patternsMap,
+    lensLevelFilter,
+    patternSearch,
+  ]);
+
+  const groupedEligibleByLevel = useMemo(() => {
+    const groups: Record<PatternLevel, string[]> = {
+      1: [],
+      2: [],
+      3: [],
+      4: [],
+    };
+    for (const pid of filteredEligibleIds) {
+      const lvl = patternsMap.get(pid)?.level ?? 1;
+      groups[lvl].push(pid);
+    }
+    return groups;
+  }, [filteredEligibleIds, patternsMap]);
+
+  const isSelectedFilteredOut =
+    selectedPatternId !== "NONE" &&
+    selectedPatternId.length > 0 &&
+    !filteredEligibleIds.includes(selectedPatternId);
 
   const handleLockAndSubmit = async (
     event: FormEvent<HTMLFormElement>,
@@ -234,22 +303,98 @@ export function DojoLockPanel({
         </div>
 
         <div className="wb-field-group">
-          <label htmlFor={`dojo-pattern-${session.id}`} className="wb-label">
-            3. 予測する欠陥パターン（解禁済みパターンのみ表示）
-          </label>
+          <div className="wb-row-between">
+            <label htmlFor={`dojo-pattern-${session.id}`} className="wb-label">
+              3. 予測する欠陥パターン（解禁済み {session.eligibleDojoPatternIds.length}件）
+            </label>
+            {onInspectPattern !== undefined && selectedPatternId.length > 0 && (
+              <button
+                type="button"
+                className="wb-btn wb-btn-sm"
+                onClick={() => onInspectPattern(selectedPatternId)}
+              >
+                左ペインで参照カードを開く
+              </button>
+            )}
+          </div>
+
+          {session.eligibleDojoPatternIds.length > 0 && (
+            <div className="wb-picker-row">
+              <div
+                className="wb-pill-group"
+                role="group"
+                aria-label="予測パターン観点フィルタ"
+              >
+                <button
+                  type="button"
+                  className="wb-pill-btn"
+                  aria-pressed={lensLevelFilter === "all"}
+                  disabled={isCompleted}
+                  onClick={() => setLensLevelFilter("all")}
+                >
+                  すべて
+                </button>
+                {([1, 2, 3, 4] as const).map((lvl) => (
+                  <button
+                    key={lvl}
+                    type="button"
+                    className="wb-pill-btn"
+                    aria-pressed={lensLevelFilter === lvl}
+                    disabled={isCompleted}
+                    onClick={() => setLensLevelFilter(lvl)}
+                  >
+                    {SHORT_LEVEL_LABELS[lvl]}
+                  </button>
+                ))}
+              </div>
+
+              <input
+                type="search"
+                className="wb-input wb-picker-search"
+                value={patternSearch}
+                disabled={isCompleted}
+                placeholder="ID・タイトル・トークンで絞り込み..."
+                aria-label="予測パターン絞り込み"
+                onChange={(e) => setPatternSearch(e.target.value)}
+              />
+
+              <span className="wb-badge wb-badge-mono">
+                {filteredEligibleIds.length} / {session.eligibleDojoPatternIds.length}件
+              </span>
+            </div>
+          )}
+
           <select
             id={`dojo-pattern-${session.id}`}
             className="wb-select"
             value={selectedPatternId}
             disabled={isCompleted}
-            onChange={(e) => setSelectedPatternId(e.target.value)}
+            onChange={(e) => handleChangePatternId(e.target.value)}
           >
-            {session.eligibleDojoPatternIds.map((pid) => {
-              const card = patternsMap.get(pid);
-              return (
-                <option key={pid} value={pid}>
-                  {pid}: {card ? card.title : pid}
+            {isSelectedFilteredOut && (
+              <optgroup label="現在の選択（絞り込み条件外）">
+                <option value={selectedPatternId}>
+                  {selectedPatternId}:{" "}
+                  {patternsMap.get(selectedPatternId)?.title ?? selectedPatternId}
                 </option>
+              </optgroup>
+            )}
+            {([1, 2, 3, 4] as const).map((lvl) => {
+              const ids = groupedEligibleByLevel[lvl];
+              if (ids.length === 0) {
+                return null;
+              }
+              return (
+                <optgroup key={lvl} label={LEVEL_LABELS[lvl]}>
+                  {ids.map((pid) => {
+                    const card = patternsMap.get(pid);
+                    return (
+                      <option key={pid} value={pid}>
+                        {pid}: {card ? card.title : pid}
+                      </option>
+                    );
+                  })}
+                </optgroup>
               );
             })}
             <option value="NONE">NONE: 欠陥なし（Clean Diff）</option>

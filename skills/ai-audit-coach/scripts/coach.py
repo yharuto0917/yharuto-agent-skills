@@ -4,10 +4,10 @@
 Subcommands:
   - start:          Sync global copy, auto-detect Node ^24.22 || >=26.12, setup, and launch Workbench.
   - sync-global:    Sync skill source files into ~/.agents/skills/ai-audit-coach and agent symlinks.
-  - validate-atlas: Validate atlas/patterns.json and samples/sessions.json contracts.
-  - brief:          Select 1-2 JIT Pattern Cards + Worked Example before coding.
+  - validate-atlas: Validate atlas/patterns.json, atlas/challenges.json, and samples/sessions.json contracts.
+  - brief:          Select 1-2 stack-gated JIT Pattern Cards + Worked Example before coding.
   - bundle:         Build (and optionally push) a mode-gated SessionBundle from git/patch diff.
-  - sabotage:       Generate a Dojo Sabotage SessionBundle (exits with code 2 if guidedClears < 2).
+  - sabotage:       Generate an unseen Dojo Sabotage SessionBundle from atlas/challenges.json (exits 2 if guidedClears < 2).
   - export-rules:   Emit REVIEW.md + oxlint/eslint/ruff snippets from mastery stats.
 """
 
@@ -62,6 +62,7 @@ from smell_detector import SmellFinding, scan_diff_files  # noqa: E402
 
 SKILL_ROOT = _SCRIPTS_DIR.parent
 DEFAULT_ATLAS_PATH = SKILL_ROOT / "atlas" / "patterns.json"
+DEFAULT_CHALLENGES_PATH = SKILL_ROOT / "atlas" / "challenges.json"
 DEFAULT_SAMPLES_PATH = SKILL_ROOT / "samples" / "sessions.json"
 DEFAULT_WORKBENCH_DIR = SKILL_ROOT / "workbench"
 
@@ -69,28 +70,45 @@ ALLOWED_LOCAL_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1"
 HTTP_TIMEOUT_SECONDS: float = 10.0
 GIT_TIMEOUT_SECONDS: int = 30
 
-EXPECTED_PATTERN_LEVEL_LENS: Mapping[str, tuple[int, str]] = {
-    "L1-01": (1, "slop"),
-    "L1-02": (1, "slop"),
-    "L1-03": (1, "slop"),
-    "L1-04": (1, "slop"),
-    "L1-05": (1, "slop"),
-    "L2-01": (2, "architecture"),
-    "L2-02": (2, "architecture"),
-    "L2-03": (2, "architecture"),
-    "L2-04": (2, "architecture"),
-    "L2-05": (2, "architecture"),
-    "L3-01": (3, "security"),
-    "L3-02": (3, "security"),
-    "L3-03": (3, "security"),
-    "L3-04": (3, "security"),
-    "L3-05": (3, "security"),
-    "L3-06": (3, "security"),
-    "L4-01": (4, "testing"),
-    "L4-02": (4, "testing"),
-    "L4-03": (4, "testing"),
-    "L4-04": (4, "testing"),
+LEVEL_TO_LENS: Mapping[int, str] = {
+    1: "slop",
+    2: "architecture",
+    3: "security",
+    4: "testing",
 }
+EXPECTED_LEVEL_COUNTS: Mapping[int, int] = {
+    1: 20,
+    2: 28,
+    3: 32,
+    4: 20,
+}
+PATTERN_ID_RE = re.compile(r"^L([1-4])-(0[1-9]|[1-9][0-9])$")
+
+EXPECTED_PATTERN_LEVEL_LENS: Mapping[str, tuple[int, str]] = {
+    f"L{lvl}-{num:02d}": (lvl, LEVEL_TO_LENS[lvl])
+    for lvl, count in EXPECTED_LEVEL_COUNTS.items()
+    for num in range(1, count + 1)
+}
+
+VALID_CLUSTERS_BY_LEVEL: Mapping[int, frozenset[str]] = {
+    1: frozenset({"1A", "1B", "1C"}),
+    2: frozenset({"2A", "2B", "2C", "2D"}),
+    3: frozenset({"3A", "3B", "3C", "3D", "3E"}),
+    4: frozenset({"4A", "4B", "4C"}),
+}
+VALID_TIERS: frozenset[str] = frozenset({"core", "specialized"})
+VALID_TRACKS: frozenset[str] = frozenset(
+    {"core", "frontend", "backend-db", "runtime", "supply-chain"}
+)
+VALID_APPLICABLE_LAYERS: frozenset[str] = frozenset(
+    {"api", "ui", "domain", "db", "test", "deps", "ci"}
+)
+VALID_DETECTION_STRATEGIES: frozenset[str] = frozenset(
+    {"auto", "heuristic", "semantic"}
+)
+VALID_CONTRAST_LANGUAGES: frozenset[str] = frozenset(
+    {"typescript", "tsx", "python", "go", "rust", "sql", "json", "yaml", "bash", "hcl"}
+)
 
 VALID_MERMAID_PREFIXES: tuple[str, ...] = (
     "flowchart ",
@@ -105,29 +123,68 @@ VALID_CHECK_TOOLS: frozenset[str] = frozenset({"typecheck", "linter", "test", "s
 VALID_CHECK_STATUSES: frozenset[str] = frozenset({"passed", "failed", "warning"})
 VALID_ANNOTATION_PHASES: frozenset[str] = frozenset({"open", "signal", "diagnosis", "fix"})
 SAFE_GIT_RANGE_RE = re.compile(r"^[A-Za-z0-9_./~^@:-]+$")
+_HTML_TAG_IN_MERMAID_RE = re.compile(r"<\s*/?\s*(?:br|div|span|p|b|i|code)\b", re.IGNORECASE)
 
-# Domain keywords for deterministic JIT Pattern Card selection (`brief` / fallback)
-PATTERN_KEYWORDS: Mapping[str, tuple[str, ...]] = {
-    "L1-01": ("catch", "try", "error", "fallback", "any", "エラー", "例外", "フォールバック", "型"),
-    "L1-02": ("comment", "doc", "refactor", "cleanup", "コメント", "整理", "リファクタ"),
+SPOILER_TOKENS: tuple[str, ...] = (
+    "握りつぶし",
+    "言い換えコメント",
+    "手動パーサー",
+    "横流しラッパー",
+    ".filter(boolean)",
+    "o(n^2)",
+    "ロジック漏出",
+    "二重管理",
+    "循環",
+    "浸食",
+    "idor",
+    "認可漏れ",
+    "ssrf",
+    "パストラバーサル",
+    "インジェクション",
+    "toctou",
+    "競合状態",
+    "スタックトレース",
+    "トートロジー",
+    "形骸化",
+    "強制型キャスト",
+    "乖離",
+    "slopsquatting",
+    "reward hacking",
+    "フェイルオープン",
+    "プロンプトインジェクション",
+)
+
+# Core baseline keyword augments merged with data-driven `card["keywords"]`
+CORE_KEYWORD_AUGMENTS: Mapping[str, tuple[str, ...]] = {
+    "L1-01": ("catch", "try", "error", "fallback", "エラー", "例外", "フォールバック"),
+    "L1-02": ("comment", "doc", "refactor", "cleanup", "コメント", "整理"),
     "L1-03": ("parse", "url", "date", "clone", "query", "util", "日付", "パース", "ユーティリティ"),
-    "L1-04": ("wrapper", "helper", "service", "abstract", "ラッパー", "抽象化", "ヘルパー"),
-    "L1-05": ("loop", "array", "filter", "async", "reduce", "batch", "配列", "ループ", "非同期", "一括"),
-    "L2-01": ("api", "route", "handler", "endpoint", "controller", "db", "sql", "ハンドラ", "エンドポイント", "API"),
-    "L2-02": ("state", "react", "effect", "timer", "form", "ui", "component", "状態", "タイマー", "画面", "フォーム"),
-    "L2-03": ("module", "import", "refactor", "shared", "dependency", "モジュール", "依存", "分割"),
-    "L2-04": ("webhook", "external", "adapter", "domain", "third-party", "外部API", "ドメイン", "連携"),
-    "L2-05": ("error", "exception", "middleware", "boundary", "retry", "例外", "エラー処理", "境界"),
+    "L1-04": ("wrapper", "helper", "abstract", "ラッパー", "抽象化", "ヘルパー"),
+    "L1-05": ("nested", "ternary", "depth", "guard", "ネスト", "三項演算子", "分岐"),
+    "L1-06": ("any", "ts-ignore", "type: ignore", "narrowing", "型検査", "型キャスト"),
+    "L1-07": ("classlist", "typeof", "mock", "モック", "過剰防御"),
+    "L1-08": ("eval", "new function", "tostring", "文字列化", "動的コード"),
+    "L1-15": ("filter", "boolean", "falsy", "nullish", "配列"),
+    "L1-16": ("foreach", "async", "promise", "await", "非同期", "並列"),
+    "L1-17": ("reduce", "spread", "quadratic", "集計", "ループ"),
+    "L2-01": ("api", "route", "handler", "endpoint", "controller", "sql", "ハンドラ", "エンドポイント"),
+    "L2-02": ("state", "react", "useeffect", "timer", "form", "component", "状態", "タイマー", "画面", "フォーム"),
+    "L2-03": ("module", "import", "circular", "dependency", "モジュール", "依存", "分割"),
+    "L2-04": ("webhook", "external", "adapter", "domain", "外部api", "ドメイン", "連携"),
+    "L2-05": ("error", "exception", "cause", "middleware", "boundary", "例外", "エラー処理", "境界"),
     "L3-01": ("auth", "idor", "owner", "tenant", "session", "profile", "user", "権限", "認可", "所有者", "セッション"),
-    "L3-02": ("fetch", "webhook", "url", "proxy", "import", "ssrf", "callback", "外部URL", "プロキシ", "取得"),
-    "L3-03": ("file", "path", "upload", "download", "diff", "read", "fs", "ファイル", "パス", "読込", "保存"),
-    "L3-04": ("sql", "query", "html", "render", "markdown", "command", "exec", "cli", "git", "検索", "描画", "コマンド"),
+    "L3-02": ("fetch", "webhook", "url", "proxy", "ssrf", "callback", "外部url", "プロキシ", "取得"),
+    "L3-03": ("file", "path", "upload", "download", "diff", "patch", "read", "fs", "ファイル", "パス", "パッチ", "読込", "保存"),
+    "L3-04": ("sql", "query", "order by", "select", "検索", "クエリ"),
     "L3-05": ("race", "concurrent", "parallel", "lock", "counter", "hint", "payment", "credit", "並列", "競合", "二重", "カウント"),
-    "L3-06": ("log", "error", "response", "stack", "token", "secret", "auth", "ログ", "エラーレスポンス", "機密"),
-    "L4-01": ("edge", "zero", "empty", "timeout", "pagination", "limit", "retry", "境界", "タイムアウト", "空"),
+    "L3-06": ("log", "error", "response", "stack", "token", "secret", "ログ", "エラーレスポンス", "機密"),
+    "L3-14": ("command", "exec", "shell", "subprocess", "cli", "git", "コマンド", "実行"),
+    "L3-15": ("html", "xss", "render", "markdown", "innerhtml", "描画"),
+    "L4-01": ("edge", "zero", "empty", "falsy", "nullish", "offset", "limit", "境界", "空"),
     "L4-02": ("test", "mock", "unit", "vitest", "unittest", "テスト", "モック", "単体テスト"),
-    "L4-03": ("test", "assert", "regression", "bugfix", "fix", "テスト", "アサーション", "回帰"),
-    "L4-04": ("mock", "schema", "dom", "fixture", "contract", "api", "モック", "スキーマ", "契約"),
+    "L4-03": ("test", "assert", "skip", "regression", "bugfix", "テスト", "アサーション", "回帰"),
+    "L4-04": ("happy path", "coverage", "error case", "400", "403", "異常系", "境界テスト", "カバレッジ"),
+    "L4-07": ("fixture", "as unknown as", "schema", "contract", "フィクスチャ", "スキーマ", "契約"),
 }
 
 STAGE_PRIORITY_BOOST: Mapping[str, int] = {
@@ -137,6 +194,19 @@ STAGE_PRIORITY_BOOST: Mapping[str, int] = {
     "guided_2": 2,
     "mastered": 0,
 }
+
+_BOILERPLATE_LOCK_DIFF = "\n".join(
+    [
+        "--- a/workbench/package-lock.json",
+        "+++ b/workbench/package-lock.json",
+        "@@ -10,4 +10,4 @@",
+        '   "packages": {',
+        '     "": {',
+        '-      "version": "1.0.0"',
+        '+      "version": "1.0.1"',
+        "     }",
+    ]
+)
 
 
 class SecurityValidationError(ValueError):
@@ -248,7 +318,6 @@ def run_git_diff(
                     f"git diff HEAD の実行に失敗しました: {proc.stderr.strip()}"
                 )
             return proc.stdout
-        # Fallback for repositories with no initial commit yet
         staged = _exec_git(["diff", "--cached", "--unified=3", "--"])
         unstaged = _exec_git(["diff", "--unified=3", "--"])
         if staged.returncode != 0 or unstaged.returncode != 0:
@@ -287,6 +356,24 @@ def load_atlas(atlas_path: Path = DEFAULT_ATLAS_PATH) -> list[dict[str, Any]]:
     if not isinstance(data, list):
         raise ValueError(f"Pattern Atlas は JSON 配列である必要があります: {atlas_path}")
     return data
+
+
+def load_challenges(
+    challenges_path: Path = DEFAULT_CHALLENGES_PATH,
+) -> dict[str, dict[str, Any]]:
+    """Load unseen Sabotage challenges from atlas/challenges.json keyed by patternId."""
+    data = load_json_file(challenges_path)
+    if not isinstance(data, list):
+        raise ValueError(f"Sabotage Challenges は JSON 配列である必要があります: {challenges_path}")
+    by_id: dict[str, dict[str, Any]] = {}
+    for idx, entry in enumerate(data):
+        if not isinstance(entry, Mapping):
+            raise ValueError(f"challenges[{idx}] がオブジェクトではありません: {challenges_path}")
+        pid = entry.get("patternId")
+        if not isinstance(pid, str) or not pid.strip():
+            raise ValueError(f"challenges[{idx}] に patternId がありません: {challenges_path}")
+        by_id[pid.strip()] = dict(entry)
+    return by_id
 
 
 def _build_local_opener() -> urllib.request.OpenerDirector:
@@ -386,14 +473,135 @@ def _is_valid_mermaid(value: object) -> bool:
     if not _is_non_empty_str(value):
         return False
     assert isinstance(value, str)
+    if _HTML_TAG_IN_MERMAID_RE.search(value):
+        return False
     first_line = value.strip().splitlines()[0].strip()
     return any(first_line.startswith(prefix) for prefix in VALID_MERMAID_PREFIXES)
+
+
+def _parse_diff_new_lines(file_path: str, diff_text: str) -> set[int]:
+    wrapped = (
+        diff_text
+        if ("--- " in diff_text and "+++ " in diff_text)
+        else f"--- a/{file_path}\n+++ b/{file_path}\n{diff_text}"
+    )
+    parsed_list = parse_unified_diff(wrapped)
+    return parsed_list[0].new_line_numbers if parsed_list else set()
+
+
+def _validate_challenges_data(
+    challenges_raw: object,
+    *,
+    challenges_path: Path,
+    cards_by_id: Mapping[str, Mapping[str, Any]],
+    seen_ids: set[str],
+) -> list[str]:
+    errors: list[str] = []
+    if not isinstance(challenges_raw, list):
+        return [f"atlas/challenges.json は配列である必要があります: {challenges_path}"]
+
+    seen_challenge_ids: set[str] = set()
+    for idx, ch in enumerate(challenges_raw):
+        c_ctx = f"challenges[{idx}]"
+        if not isinstance(ch, Mapping):
+            errors.append(f"{c_ctx}: オブジェクトではありません")
+            continue
+
+        pid = ch.get("patternId")
+        if not _is_non_empty_str(pid):
+            errors.append(f"{c_ctx}: patternId が欠落しています")
+            continue
+        assert isinstance(pid, str)
+        c_ctx = f"challenges[{pid}]"
+
+        if pid in seen_challenge_ids:
+            errors.append(f"{c_ctx}: patternId が重複しています")
+        seen_challenge_ids.add(pid)
+
+        if pid not in seen_ids:
+            errors.append(f"{c_ctx}: atlas/patterns.json に未定義の patternId です: {pid!r}")
+
+        for req_str_field in (
+            "featureTitle",
+            "summary",
+            "file",
+            "triageReason",
+            "explanation",
+            "fixSuggestion",
+            "afterCode",
+            "hintL1",
+            "hintL2",
+        ):
+            if not _is_non_empty_str(ch.get(req_str_field)):
+                errors.append(f"{c_ctx}: {req_str_field} が空です")
+
+        if not _is_valid_mermaid(ch.get("dataflowMermaid")):
+            errors.append(f"{c_ctx}: dataflowMermaid が有効な Mermaid ヘッダーで始まっていないか HTML タグを含んでいます")
+
+        c_file = ch.get("file")
+        c_diff = ch.get("diff")
+        s_line = ch.get("startLine")
+        e_line = ch.get("endLine")
+        if not _is_non_empty_str(c_diff):
+            errors.append(f"{c_ctx}: diff が空です")
+        else:
+            assert isinstance(c_diff, str)
+            if "@@ " not in c_diff:
+                errors.append(f"{c_ctx}: diff に unified diff の @@ ヘッダーがありません")
+            else:
+                new_lines = _parse_diff_new_lines(str(c_file or "file"), c_diff)
+                if not new_lines:
+                    errors.append(f"{c_ctx}: diff から新側行番号を解析できませんでした")
+                elif (
+                    not isinstance(s_line, int)
+                    or not isinstance(e_line, int)
+                    or s_line <= 0
+                    or s_line > e_line
+                ):
+                    errors.append(f"{c_ctx}: startLine/endLine が不正です ({s_line}..{e_line})")
+                elif s_line not in new_lines or e_line not in new_lines:
+                    errors.append(
+                        f"{c_ctx}: startLine..endLine ({s_line}..{e_line}) が diff 新行範囲 {sorted(new_lines)} に存在しません"
+                    )
+
+        card = cards_by_id.get(pid)
+        if card is not None and isinstance(card.get("workedExample"), Mapping):
+            worked = card["workedExample"]
+            if isinstance(c_file, str) and c_file.strip() == str(worked.get("file", "")).strip():
+                errors.append(
+                    f"{c_ctx}: challenge.file ({c_file!r}) が workedExample.file と同一です（Dojo ネタバレ防止違反）"
+                )
+            if isinstance(c_diff, str) and c_diff.strip() == str(worked.get("diff", "")).strip():
+                errors.append(
+                    f"{c_ctx}: challenge.diff が workedExample.diff と同一です（Dojo ネタバレ防止違反）"
+                )
+
+        # Pre-lock fields MUST NOT leak patternId or spoiler tokens
+        pre_lock_text = "\n".join(
+            str(ch.get(k, ""))
+            for k in ("featureTitle", "summary", "file", "triageReason", "dataflowMermaid")
+        ).lower()
+        if pid.lower() in pre_lock_text:
+            errors.append(f"{c_ctx}: 事前表示フィールドに patternId ({pid}) が漏洩しています")
+        for token in SPOILER_TOKENS:
+            if token in pre_lock_text:
+                errors.append(f"{c_ctx}: 事前表示フィールドにネタバレ語句 {token!r} が含まれています")
+
+    missing_challenges = sorted(seen_ids - seen_challenge_ids)
+    if missing_challenges:
+        errors.append(
+            f"atlas/challenges.json に不足しているパターン ID があります: {', '.join(missing_challenges)}"
+        )
+
+    return errors
 
 
 def validate_atlas_and_samples(
     *,
     atlas_path: Path = DEFAULT_ATLAS_PATH,
     samples_path: Path = DEFAULT_SAMPLES_PATH,
+    challenges_path: Path | None = None,
+    require_full_catalog: bool = True,
 ) -> list[str]:
     """Return a list of validation error messages (empty list means valid)."""
     errors: list[str] = []
@@ -410,6 +618,9 @@ def validate_atlas_and_samples(
         return [f"atlas/patterns.json は配列である必要があります: {atlas_path}"]
 
     seen_ids: set[str] = set()
+    seen_titles: dict[str, str] = {}
+    cards_by_id: dict[str, Mapping[str, Any]] = {}
+
     for idx, card in enumerate(atlas):
         ctx = f"atlas[{idx}]"
         if not isinstance(card, Mapping):
@@ -426,12 +637,15 @@ def validate_atlas_and_samples(
         if pid in seen_ids:
             errors.append(f"{ctx}: id が重複しています")
         seen_ids.add(pid)
+        cards_by_id[pid] = card
 
-        expected = EXPECTED_PATTERN_LEVEL_LENS.get(pid)
-        if expected is None:
+        m_pid = PATTERN_ID_RE.match(pid)
+        if m_pid is None or (require_full_catalog and pid not in EXPECTED_PATTERN_LEVEL_LENS):
             errors.append(f"{ctx}: 想定外のパターン ID です")
+            exp_level = None
         else:
-            exp_level, exp_lens = expected
+            exp_level = int(m_pid.group(1))
+            exp_lens = LEVEL_TO_LENS[exp_level]
             if card.get("level") != exp_level:
                 errors.append(f"{ctx}: level は {exp_level} である必要があります（実際: {card.get('level')!r}）")
             if card.get("lens") != exp_lens:
@@ -441,6 +655,110 @@ def validate_atlas_and_samples(
             if not _is_non_empty_str(card.get(field)):
                 errors.append(f"{ctx}: {field} が空です")
 
+        title_val = card.get("title")
+        if isinstance(title_val, str) and title_val.strip():
+            norm_title = title_val.strip()
+            if norm_title in seen_titles:
+                errors.append(
+                    f"{ctx}: title が {seen_titles[norm_title]} と重複しています: {norm_title!r}"
+                )
+            else:
+                seen_titles[norm_title] = pid
+
+        # Validate 100-pattern taxonomy metadata
+        has_extended_meta = require_full_catalog or any(
+            k in card
+            for k in (
+                "cluster",
+                "tier",
+                "track",
+                "applicableLayers",
+                "keywords",
+                "detectionStrategy",
+                "evidence",
+                "linterRules",
+            )
+        )
+        if has_extended_meta:
+            cluster = card.get("cluster")
+            valid_clusters = (
+                VALID_CLUSTERS_BY_LEVEL.get(exp_level, frozenset())
+                if exp_level is not None
+                else frozenset().union(*VALID_CLUSTERS_BY_LEVEL.values())
+            )
+            if not isinstance(cluster, str) or cluster not in valid_clusters:
+                errors.append(
+                    f"{ctx}: cluster は {sorted(valid_clusters)} のいずれかである必要があります（実際: {cluster!r}）"
+                )
+
+            tier = card.get("tier")
+            track = card.get("track")
+            if tier not in VALID_TIERS:
+                errors.append(f"{ctx}: tier が不正です: {tier!r}")
+            if track not in VALID_TRACKS:
+                errors.append(f"{ctx}: track が不正です: {track!r}")
+            if tier == "core" and track != "core":
+                errors.append(f"{ctx}: tier='core' のとき track は 'core' である必要があります（実際: {track!r}）")
+            if tier == "specialized" and track == "core":
+                errors.append(f"{ctx}: tier='specialized' のとき track は専門トラックである必要があります（実際: {track!r}）")
+
+            layers = card.get("applicableLayers")
+            if (
+                not isinstance(layers, list)
+                or not layers
+                or not all(isinstance(x, str) and x in VALID_APPLICABLE_LAYERS for x in layers)
+                or len(set(layers)) != len(layers)
+            ):
+                errors.append(
+                    f"{ctx}: applicableLayers は重複のない有効レイヤー配列である必要があります: {layers!r}"
+                )
+
+            kws = card.get("keywords")
+            min_kw = 4 if require_full_catalog else 1
+            if (
+                not isinstance(kws, list)
+                or len(kws) < min_kw
+                or not all(_is_non_empty_str(k) for k in kws)
+            ):
+                errors.append(
+                    f"{ctx}: keywords は {min_kw} 件以上の非空文字列配列である必要があります"
+                )
+
+            det = card.get("detectionStrategy")
+            if det not in VALID_DETECTION_STRATEGIES:
+                errors.append(f"{ctx}: detectionStrategy が不正です: {det!r}")
+
+            evidence = card.get("evidence")
+            if not isinstance(evidence, Mapping):
+                errors.append(f"{ctx}: evidence オブジェクトが欠落しています")
+            else:
+                non_empty_buckets = 0
+                for ev_key in ("standards", "empirical", "internalGuidelines"):
+                    bucket = evidence.get(ev_key)
+                    if not isinstance(bucket, list) or not all(_is_non_empty_str(x) for x in bucket):
+                        errors.append(f"{ctx}: evidence.{ev_key} は文字列配列である必要があります")
+                    elif bucket:
+                        non_empty_buckets += 1
+                if non_empty_buckets < 2:
+                    errors.append(
+                        f"{ctx}: Dual-Anchor Rule 違反 — evidence の3系統のうち少なくとも2系統に根拠が必要です"
+                    )
+
+            linter_rules = card.get("linterRules")
+            if not isinstance(linter_rules, Mapping):
+                errors.append(f"{ctx}: linterRules オブジェクトが欠落しています")
+            else:
+                unknown_lkeys = set(linter_rules.keys()) - {"oxlint", "eslint", "ruff"}
+                if unknown_lkeys:
+                    errors.append(f"{ctx}: linterRules に未知のキーがあります: {sorted(unknown_lkeys)}")
+                if "oxlint" in linter_rules and not isinstance(linter_rules["oxlint"], Mapping):
+                    errors.append(f"{ctx}: linterRules.oxlint はオブジェクトである必要があります")
+                for arr_key in ("eslint", "ruff"):
+                    if arr_key in linter_rules:
+                        arr_val = linter_rules[arr_key]
+                        if not isinstance(arr_val, list) or not all(_is_non_empty_str(x) for x in arr_val):
+                            errors.append(f"{ctx}: linterRules.{arr_key} は非空文字列配列である必要があります")
+
         why = card.get("why")
         if not isinstance(why, Mapping):
             errors.append(f"{ctx}: why オブジェクトが欠落しています")
@@ -448,7 +766,7 @@ def validate_atlas_and_samples(
             if not _is_non_empty_str(why.get("explanation")):
                 errors.append(f"{ctx}: why.explanation が空です")
             if not _is_valid_mermaid(why.get("mermaid")):
-                errors.append(f"{ctx}: why.mermaid が有効な Mermaid ヘッダーで始まっていません")
+                errors.append(f"{ctx}: why.mermaid が有効な Mermaid ヘッダーで始まっていないか HTML タグを含んでいます")
 
         contrast = card.get("contrast")
         if not isinstance(contrast, Mapping):
@@ -457,6 +775,9 @@ def validate_atlas_and_samples(
             for c_field in ("language", "badTitle", "badCode", "goodTitle", "goodCode"):
                 if not _is_non_empty_str(contrast.get(c_field)):
                     errors.append(f"{ctx}: contrast.{c_field} が空です")
+            lang_val = contrast.get("language")
+            if isinstance(lang_val, str) and lang_val not in VALID_CONTRAST_LANGUAGES:
+                errors.append(f"{ctx}: contrast.language が許可リスト外です: {lang_val!r}")
 
         signal = card.get("signal")
         if not isinstance(signal, Mapping):
@@ -469,8 +790,9 @@ def validate_atlas_and_samples(
                 errors.append(f"{ctx}: signal.diffTokens は 1 件以上の非空文字列配列である必要があります")
 
         sources = card.get("primarySources")
-        if not isinstance(sources, list) or not sources:
-            errors.append(f"{ctx}: primarySources は 1 件以上必要です")
+        min_sources = 2 if require_full_catalog else 1
+        if not isinstance(sources, list) or len(sources) < min_sources:
+            errors.append(f"{ctx}: primarySources は {min_sources} 件以上必要です")
         else:
             for s_idx, src in enumerate(sources):
                 if not isinstance(src, Mapping):
@@ -492,11 +814,19 @@ def validate_atlas_and_samples(
                 if not _is_non_empty_str(worked.get(w_field)):
                     errors.append(f"{ctx}: workedExample.{w_field} が空です")
             diff_val = worked.get("diff")
-            if isinstance(diff_val, str) and "@@ " not in diff_val:
-                errors.append(f"{ctx}: workedExample.diff に unified diff の @@ ヘッダーがありません")
+            worked_new_lines: set[int] = set()
+            if isinstance(diff_val, str):
+                if "@@ " not in diff_val:
+                    errors.append(f"{ctx}: workedExample.diff に unified diff の @@ ヘッダーがありません")
+                else:
+                    worked_new_lines = _parse_diff_new_lines(
+                        str(worked.get("file", "file")), diff_val
+                    )
+                    if not worked_new_lines:
+                        errors.append(f"{ctx}: workedExample.diff から新側行番号を解析できませんでした")
             trace = worked.get("thoughtTrace")
-            if not isinstance(trace, list) or not trace:
-                errors.append(f"{ctx}: workedExample.thoughtTrace は 1 件以上必要です")
+            if not isinstance(trace, list) or len(trace) < 2:
+                errors.append(f"{ctx}: workedExample.thoughtTrace は 2 件以上必要です")
             else:
                 for t_idx, step in enumerate(trace):
                     if not isinstance(step, Mapping):
@@ -504,18 +834,55 @@ def validate_atlas_and_samples(
                         continue
                     if not isinstance(step.get("step"), int) or step["step"] <= 0:
                         errors.append(f"{ctx}: thoughtTrace[{t_idx}].step は正の整数である必要があります")
-                    if not isinstance(step.get("focusLine"), int) or step["focusLine"] <= 0:
+                    focus_line = step.get("focusLine")
+                    if not isinstance(focus_line, int) or focus_line <= 0:
                         errors.append(f"{ctx}: thoughtTrace[{t_idx}].focusLine は正の整数である必要があります")
+                    elif worked_new_lines and focus_line not in worked_new_lines:
+                        errors.append(
+                            f"{ctx}: thoughtTrace[{t_idx}].focusLine={focus_line} が workedExample.diff の新行範囲 {sorted(worked_new_lines)} に存在しません"
+                        )
                     if not _is_non_empty_str(step.get("title")) or not _is_non_empty_str(step.get("note")):
                         errors.append(f"{ctx}: thoughtTrace[{t_idx}] の title/note が空です")
 
-    missing_ids = sorted(set(EXPECTED_PATTERN_LEVEL_LENS) - seen_ids)
-    if missing_ids:
-        errors.append(f"atlas/patterns.json に不足しているパターン ID があります: {', '.join(missing_ids)}")
-    if len(atlas) != len(EXPECTED_PATTERN_LEVEL_LENS):
-        errors.append(
-            f"atlas/patterns.json の件数は {len(EXPECTED_PATTERN_LEVEL_LENS)} 件である必要があります（実際: {len(atlas)} 件）"
-        )
+    if require_full_catalog:
+        missing_ids = sorted(set(EXPECTED_PATTERN_LEVEL_LENS) - seen_ids)
+        if missing_ids:
+            errors.append(
+                f"atlas/patterns.json に不足しているパターン ID があります: {', '.join(missing_ids)}"
+            )
+        if len(atlas) != len(EXPECTED_PATTERN_LEVEL_LENS):
+            errors.append(
+                f"atlas/patterns.json の件数は {len(EXPECTED_PATTERN_LEVEL_LENS)} 件である必要があります（実際: {len(atlas)} 件）"
+            )
+
+    # Validate atlas/challenges.json when present or when validating the canonical atlas
+    resolved_challenges_path: Path | None
+    if challenges_path is not None:
+        resolved_challenges_path = challenges_path
+    else:
+        sibling_challenges = atlas_path.parent / "challenges.json"
+        if sibling_challenges.exists() or atlas_path.resolve() == DEFAULT_ATLAS_PATH.resolve():
+            resolved_challenges_path = sibling_challenges
+        else:
+            resolved_challenges_path = None
+
+    if resolved_challenges_path is not None:
+        if not resolved_challenges_path.exists():
+            errors.append(f"challenges ファイルが存在しません: {resolved_challenges_path}")
+        else:
+            try:
+                challenges_raw = load_json_file(resolved_challenges_path)
+            except (RuntimeError, ValueError) as exc:
+                errors.append(str(exc))
+            else:
+                errors.extend(
+                    _validate_challenges_data(
+                        challenges_raw,
+                        challenges_path=resolved_challenges_path,
+                        cards_by_id=cards_by_id,
+                        seen_ids=seen_ids,
+                    )
+                )
 
     # Validate samples/sessions.json
     if not samples_path.exists():
@@ -598,16 +965,7 @@ def validate_atlas_and_samples(
                     errors.append(f"{s_ctx}: files[{fpath}].diff が空です")
                 else:
                     assert isinstance(fdiff, str)
-                    # Wrap headerless hunk diffs so parse_unified_diff can compute exact new-side lines
-                    wrapped = (
-                        fdiff
-                        if ("--- " in fdiff and "+++ " in fdiff)
-                        else f"--- a/{fpath}\n+++ b/{fpath}\n{fdiff}"
-                    )
-                    parsed_list = parse_unified_diff(wrapped)
-                    new_lines = (
-                        parsed_list[0].new_line_numbers if parsed_list else set()
-                    )
+                    new_lines = _parse_diff_new_lines(fpath, fdiff)
                     file_new_lines[fpath] = new_lines
                     hr = fobj.get("highlightRange")
                     if hr is not None:
@@ -641,7 +999,9 @@ def validate_atlas_and_samples(
         else:
             levels = {h.get("level") for h in hints if isinstance(h, Mapping)}
             if levels != {1, 2, 3}:
-                errors.append(f"{s_ctx}: guidedHints の level は {{1, 2, 3}} である必要があります（実際: {sorted(x for x in levels if isinstance(x, int))}）")
+                errors.append(
+                    f"{s_ctx}: guidedHints の level は {{1, 2, 3}} である必要があります（実際: {sorted(x for x in levels if isinstance(x, int))}）"
+                )
             for h_idx, h in enumerate(hints):
                 if not isinstance(h, Mapping) or not _is_non_empty_str(h.get("title")) or not _is_non_empty_str(h.get("body")):
                     errors.append(f"{s_ctx}: guidedHints[{h_idx}] の title/body が空です")
@@ -705,7 +1065,7 @@ def validate_atlas_and_samples(
 
 
 # ---------------------------------------------------------------------------
-# Subcommand 2: brief (JIT Pattern Card selection)
+# Subcommand 2: brief (2-Stage Stack-Gated JIT Pattern Card selection)
 # ---------------------------------------------------------------------------
 
 
@@ -718,6 +1078,92 @@ class RankedCard:
     match_reasons: tuple[str, ...]
 
 
+_PURE_ASCII_ALNUM_RE = re.compile(r"^[a-z0-9_+-]+$")
+
+
+def _keyword_matches_text(keyword: str, text_lower: str) -> bool:
+    kw_l = keyword.strip().lower()
+    if not kw_l:
+        return False
+    if len(kw_l) <= 4 and _PURE_ASCII_ALNUM_RE.match(kw_l):
+        return bool(re.search(rf"(?<![a-z0-9]){re.escape(kw_l)}(?![a-z0-9])", text_lower))
+    return kw_l in text_lower
+
+
+def _infer_context_from_files_and_feature(
+    feature_lower: str,
+    files_lower: Sequence[str],
+) -> tuple[set[str], set[str], set[str]]:
+    """Infer (applicable_layers, tracks, compatible_languages) from target files and feature description."""
+    files_joined = " ".join(files_lower)
+    combined = f"{feature_lower} {files_joined}"
+
+    layers: set[str] = set()
+    tracks: set[str] = set()
+    compatible_langs: set[str] = set()
+
+    for fpath in files_lower:
+        if any(k in fpath for k in ("routes/api", "/api/", "handler", "controller", "middleware", "action", "rpc", "webhook")):
+            layers.add("api")
+        if any(k in fpath for k in ("pages/", "components/", ".tsx", ".jsx", ".vue", ".css", ".scss")):
+            layers.add("ui")
+        if any(k in fpath for k in ("db/", "schema", ".sql", "migration", "repo", "store", "prisma", "drizzle", "supabase")):
+            layers.add("db")
+        if any(k in fpath for k in ("domain/", "service", "core/", "shared/", "util", "model")):
+            layers.add("domain")
+        if any(k in fpath for k in ("test", "spec", "__tests__", "fixture", "mock")):
+            layers.add("test")
+        if any(k in fpath for k in ("package.json", "package-lock", "pnpm-lock", "yarn.lock", "pyproject.toml", "requirements", "cargo.toml", "go.mod", "claude.md", "agents.md", ".claude/")):
+            layers.add("deps")
+        if any(k in fpath for k in (".github/workflows", "dockerfile", ".tf", "terraform", "vite.config", "next.config", "wrangler", "deploy")):
+            layers.add("ci")
+
+        if fpath.endswith((".ts", ".tsx", ".js", ".jsx", ".mjs")):
+            compatible_langs.update({"typescript", "tsx", "sql", "json"})
+        elif fpath.endswith(".py"):
+            compatible_langs.update({"python", "sql"})
+        elif fpath.endswith(".go"):
+            compatible_langs.update({"go", "sql"})
+        elif fpath.endswith(".rs"):
+            compatible_langs.update({"rust", "sql"})
+        elif fpath.endswith(".sql"):
+            compatible_langs.add("sql")
+        elif fpath.endswith((".tf", ".hcl")):
+            compatible_langs.update({"hcl", "yaml", "json"})
+        elif fpath.endswith((".yml", ".yaml")):
+            compatible_langs.update({"yaml", "bash", "json"})
+        elif fpath.endswith(".sh"):
+            compatible_langs.add("bash")
+        elif fpath.endswith(".json"):
+            compatible_langs.add("json")
+
+    if "ui" in layers or any(
+        _keyword_matches_text(k, combined)
+        for k in ("react", "useeffect", "usestate", "tsx", "jsx", "css", "dom", "ssr", "hydration", "rsc", "localstorage", "postmessage", "画面", "コンポーネント", "ブラウザ", "フロントエンド")
+    ):
+        tracks.add("frontend")
+
+    if {"api", "db"} & layers or any(
+        _keyword_matches_text(k, combined)
+        for k in ("api", "sql", "db", "postgres", "supabase", "rls", "migration", "transaction", "webhook", "jwt", "csrf", "エンドポイント", "マイグレーション", "クエリ", "トランザクション", "決済")
+    ):
+        tracks.add("backend-db")
+
+    if any(f.endswith((".py", ".go", ".rs")) for f in files_lower) or any(
+        _keyword_matches_text(k, combined)
+        for k in ("python", "asyncio", "pydantic", "go", "golang", "goroutine", "rust", "tokio", "iterator", "generator", "イテレータ", "ジェネレータ", "デッドロック")
+    ):
+        tracks.add("runtime")
+
+    if {"deps", "ci"} & layers or any(
+        _keyword_matches_text(k, combined)
+        for k in ("package", "dependency", "lockfile", "npm", "github actions", "workflow", "terraform", "iac", "llm", "rag", "prompt", "claude.md", "agents.md", "依存", "パッケージ", "プロンプト", "サプライチェーン")
+    ):
+        tracks.add("supply-chain")
+
+    return (layers, tracks, compatible_langs)
+
+
 def rank_pattern_cards(
     patterns: Sequence[Mapping[str, Any]],
     *,
@@ -727,19 +1173,37 @@ def rank_pattern_cards(
     limit: int = 2,
     now: datetime | None = None,
 ) -> list[RankedCard]:
-    """Deterministically rank and select top JIT Pattern Cards for a feature."""
+    """Deterministically rank and select top JIT Pattern Cards with 2-stage stack gating."""
     feature_lower = feature_text.lower()
     files_lower = [f.lower() for f in files]
     files_joined = " ".join(files_lower)
+    inferred_layers, inferred_tracks, compatible_langs = _infer_context_from_files_and_feature(
+        feature_lower, files_lower
+    )
     ranked: list[RankedCard] = []
 
     for card in patterns:
         pid = str(card["id"])
+        tier = str(card.get("tier", "core"))
+        track = str(card.get("track", "core"))
+        card_layers = {
+            str(x) for x in card.get("applicableLayers", []) if isinstance(x, str)
+        }
+        card_lang = str(card.get("contrast", {}).get("language", "typescript"))
+
         score = 0
         reasons: list[str] = []
 
-        # 1. Domain keyword matches against feature description
-        kw_hits = [kw for kw in PATTERN_KEYWORDS.get(pid, ()) if kw.lower() in feature_lower]
+        # 1. Data-driven card keywords + core augments against feature description
+        raw_card_kws = [
+            str(k) for k in card.get("keywords", []) if isinstance(k, str) and k.strip()
+        ]
+        combined_keywords = list(
+            dict.fromkeys([*raw_card_kws, *CORE_KEYWORD_AUGMENTS.get(pid, ())])
+        )
+        kw_hits = [
+            kw for kw in combined_keywords if _keyword_matches_text(kw, feature_lower)
+        ]
         if kw_hits:
             score += min(12, len(kw_hits) * 4)
             reasons.append(f"機能説明キーワード一致: {', '.join(kw_hits[:3])}")
@@ -747,53 +1211,95 @@ def rank_pattern_cards(
         # 2. Match against card title / diff tokens
         title = str(card.get("title", "")).lower()
         tokens = card.get("signal", {}).get("diffTokens", [])
-        if any(tok.lower() in feature_lower for tok in tokens if isinstance(tok, str) and len(tok) >= 3):
+        signal_or_title_hit = False
+        if any(
+            _keyword_matches_text(tok, feature_lower)
+            for tok in tokens
+            if isinstance(tok, str) and len(tok.strip()) >= 3
+        ):
             score += 4
+            signal_or_title_hit = True
             reasons.append("Diff シグナル語句と関連")
         elif any(word in title for word in re.findall(r"[a-zA-Z0-9_-]{3,}", feature_lower)):
             score += 3
+            signal_or_title_hit = True
             reasons.append("パターン題名と関連")
 
-        # 3. File-path heuristics
+        # 3. File-path & applicableLayers heuristics
         file_hits: list[str] = []
+        specific_file_hit = False
         if files_joined:
-            if any(k in files_joined for k in ("routes/api", "/api/", "handler", "controller")):
-                if pid in {"L2-01", "L3-01", "L3-06", "L2-05"}:
-                    score += 5
-                    file_hits.append("APIハンドラ境界")
-            if any(k in files_joined for k in ("pages/", "components/", ".tsx", ".jsx", ".vue")):
-                if pid in {"L2-02", "L3-04", "L2-01"}:
-                    score += 5
-                    file_hits.append("UI/React状態境界")
-            if any(k in files_joined for k in ("test", "spec")):
-                if pid.startswith("L4-"):
+            if any(k in files_joined for k in ("file", "fs", "path", "diff", "patch", "upload", "loader")):
+                if pid in {"L3-03", "L3-17"}:
                     score += 6
-                    file_hits.append("テストファイル")
-            if any(k in files_joined for k in ("db/", "schema", "sql", "migration", "repo")):
-                if pid in {"L3-04", "L3-05", "L3-01", "L2-01"}:
-                    score += 5
-                    file_hits.append("DB・永続化層")
-            if any(k in files_joined for k in ("file", "fs", "path", "diff", "upload", "loader")):
-                if pid == "L3-03":
-                    score += 6
+                    specific_file_hit = True
                     file_hits.append("ファイルパス操作")
-            if any(k in files_joined for k in ("fetch", "http", "client", "webhook", "proxy")):
-                if pid == "L3-02":
+            if any(k in files_joined for k in ("fetch", "http", "client", "webhook", "proxy", "notify")):
+                if pid in {"L3-02", "L3-20", "L3-25"}:
                     score += 6
+                    specific_file_hit = True
                     file_hits.append("外部HTTP通信")
-            if any(k in files_joined for k in ("domain/", "service", "core/")):
-                if pid in {"L2-04", "L1-01", "L1-04", "L1-05"}:
-                    score += 4
-                    file_hits.append("ドメイン/サービス層")
+            if "test" in inferred_layers and pid.startswith("L4-"):
+                score += 5
+                specific_file_hit = True
+                file_hits.append("テストファイル")
+
+        matched_layers = sorted(card_layers & inferred_layers)
+        if matched_layers:
+            score += 3 if tier == "core" else 2
+            file_hits.append(f"レイヤー一致({','.join(matched_layers)})")
+        elif files_joined and not card_layers:
+            # Legacy 20-card fallback when applicableLayers is absent
+            if "api" in inferred_layers and pid in {"L2-01", "L3-01", "L3-06", "L2-05"}:
+                score += 5
+                file_hits.append("APIハンドラ境界")
+            if "ui" in inferred_layers and pid in {"L2-02", "L3-04", "L3-15", "L2-01"}:
+                score += 5
+                file_hits.append("UI/React状態境界")
+            if "db" in inferred_layers and pid in {"L3-04", "L3-05", "L3-01", "L2-01"}:
+                score += 5
+                file_hits.append("DB・永続化層")
+            if "domain" in inferred_layers and pid in {"L2-04", "L1-01", "L1-04", "L1-05"}:
+                score += 4
+                file_hits.append("ドメイン/サービス層")
+
         if file_hits:
             reasons.append(f"対象ファイル関連: {', '.join(dict.fromkeys(file_hits))}")
 
-        # 4. Unmastered & weak-spot priority boost
+        # 4. Two-stage stack gating for `specialized` cards vs mandatory `core` cards
         rec = mastery_map.get(pid)
         stage = rec.stage if rec is not None else "unseen"
-        stage_boost = STAGE_PRIORITY_BOOST.get(stage, 3)
+        raw_stage_boost = STAGE_PRIORITY_BOOST.get(stage, 3)
+
+        direct_hit = bool(kw_hits or signal_or_title_hit or specific_file_hit)
+        track_matched = track != "core" and track in inferred_tracks
+        lang_compatible = (
+            not compatible_langs
+            or card_lang in compatible_langs
+            or direct_hit
+        )
+
+        if tier == "specialized":
+            stack_gate_open = lang_compatible and (
+                direct_hit or (track_matched and (bool(matched_layers) or not inferred_layers))
+            )
+            if stack_gate_open:
+                if track_matched:
+                    score += 2
+                    reasons.append(f"専門トラック一致 ({track})")
+                stage_boost = raw_stage_boost
+            else:
+                stage_boost = 0
+        else:
+            # Core cards always qualify, with slight preference for stack-compatible language when files are given
+            stage_boost = (
+                raw_stage_boost
+                if lang_compatible
+                else max(0, raw_stage_boost - 2)
+            )
+
         score += stage_boost
-        if stage in {"unseen", "learned"}:
+        if stage_boost > 0 and stage in {"unseen", "learned"}:
             reasons.append(f"未定着優先 ({stage})")
         if rec is not None and rec.dojo_misses > 0:
             score += 4
@@ -802,7 +1308,7 @@ def rank_pattern_cards(
             score += 2
             reasons.append(f"ヒント依存傾向 ({rec.total_hints_used}回)")
 
-        # Security slight tie-breaker when keywords match equally
+        # Security slight tie-breaker when keywords or files match equally
         if card.get("lens") == "security" and (kw_hits or file_hits):
             score += 1
 
@@ -817,7 +1323,14 @@ def rank_pattern_cards(
             )
         )
 
-    ranked.sort(key=lambda item: (-item.score, int(item.card["level"]), str(item.card["id"])))
+    ranked.sort(
+        key=lambda item: (
+            -item.score,
+            0 if item.card.get("tier", "core") == "core" else 1,
+            int(item.card["level"]),
+            str(item.card["id"]),
+        )
+    )
     clamped = max(1, min(limit, len(ranked)))
     return ranked[:clamped]
 
@@ -847,11 +1360,20 @@ def format_brief_markdown(
         signal = card["signal"]
         worked = card["workedExample"]
         lang = contrast["language"]
+        tier_meta = ""
+        if "cluster" in card or "tier" in card:
+            cluster_part = f"Cluster `{card['cluster']}` / " if "cluster" in card else ""
+            tier_part = (
+                f"Tier `{card.get('tier', 'core')}` ({card.get('track', 'core')}) / "
+                if "tier" in card
+                else ""
+            )
+            tier_meta = f"{cluster_part}{tier_part}"
 
         lines.extend(
             [
                 f"## Card {idx}: [{pid}] {card['title']}",
-                f"- **レンズ**: `{card['lens']}` (Level {card['level']}) / **現在ステージ**: `{item.mastery_stage}` / **推奨モード**: `{item.recommended_mode}`",
+                f"- **レンズ**: `{card['lens']}` (Level {card['level']}) / {tier_meta}**現在ステージ**: `{item.mastery_stage}` / **推奨モード**: `{item.recommended_mode}`",
                 f"- **選定理由**: {' / '.join(item.match_reasons)}",
                 f"- **要点**: {card['summary']}",
                 "",
@@ -920,25 +1442,62 @@ def _pick_distractor_patterns(
     patterns_by_id: Mapping[str, Mapping[str, Any]],
     *,
     target_total: int = 3,
+    seed_text: str = "",
 ) -> list[str]:
+    """Select deterministic Guided distractors prioritizing same cluster -> same lens -> fallback."""
     result = list(dict.fromkeys(primary_ids))
-    if not result:
+    if not result or len(result) >= target_total:
         return result
-    primary_lenses = {
-        str(patterns_by_id[pid]["lens"])
+
+    primary_clusters = {
+        str(patterns_by_id[pid].get("cluster", ""))
         for pid in result
         if pid in patterns_by_id
-    }
-    # Same-lens distractors first, then cross-lens
-    for same_lens in (True, False):
-        for pid, card in patterns_by_id.items():
-            if len(result) >= target_total:
-                return result
-            if pid in result:
-                continue
-            if same_lens and card["lens"] not in primary_lenses:
-                continue
-            result.append(pid)
+    } - {""}
+    primary_lenses = {
+        str(patterns_by_id[pid].get("lens", ""))
+        for pid in result
+        if pid in patterns_by_id
+    } - {""}
+
+    seed_prefix = f"{','.join(result)}:{seed_text}"
+
+    def _det_hash(pid: str) -> str:
+        return hashlib.sha256(f"{seed_prefix}:{pid}".encode("utf-8")).hexdigest()
+
+    same_cluster_pool = sorted(
+        (
+            pid
+            for pid, card in patterns_by_id.items()
+            if pid not in result and str(card.get("cluster", "")) in primary_clusters
+        ),
+        key=_det_hash,
+    )
+    same_lens_pool = sorted(
+        (
+            pid
+            for pid, card in patterns_by_id.items()
+            if pid not in result
+            and pid not in same_cluster_pool
+            and str(card.get("lens", "")) in primary_lenses
+        ),
+        key=_det_hash,
+    )
+    other_pool = sorted(
+        (
+            pid
+            for pid in patterns_by_id
+            if pid not in result
+            and pid not in same_cluster_pool
+            and pid not in same_lens_pool
+        ),
+        key=_det_hash,
+    )
+
+    for candidate_pid in (*same_cluster_pool, *same_lens_pool, *other_pool):
+        if len(result) >= target_total:
+            break
+        result.append(candidate_pid)
     return result
 
 
@@ -957,7 +1516,13 @@ def build_session_bundle(
 
     critical_paths = [f.path for f in triage.critical_files]
     if findings:
-        primary_ids = list(dict.fromkeys(f.pattern_id for f in findings))[:3]
+        primary_ids = [
+            pid
+            for pid in dict.fromkeys(f.pattern_id for f in findings)
+            if pid in patterns_by_id
+        ][:3]
+        if not primary_ids:
+            primary_ids = list(dict.fromkeys(f.pattern_id for f in findings))[:3]
     else:
         ranked = rank_pattern_cards(
             patterns,
@@ -975,11 +1540,15 @@ def build_session_bundle(
     if mode == "learn":
         candidate_ids = list(primary_ids)
     elif mode == "guided":
-        candidate_ids = _pick_distractor_patterns(primary_ids, patterns_by_id, target_total=3)
+        candidate_ids = _pick_distractor_patterns(
+            primary_ids,
+            patterns_by_id,
+            target_total=3,
+            seed_text=feature_title,
+        )
     else:
         candidate_ids = []
 
-    # Deterministic checks summary (tool strictly conforms to contract enum)
     deterministic_checks: list[dict[str, str]] = []
     if not triage.files:
         deterministic_checks.append(
@@ -1027,14 +1596,14 @@ def build_session_bundle(
             }
         )
 
-    # Ground truth & annotations
     ground_truth: list[dict[str, Any]] = []
     learn_annotations: list[dict[str, Any]] = []
 
-    if findings:
-        for finding in findings[:5]:
+    matched_findings = [f for f in findings if f.pattern_id in patterns_by_id] or findings
+    if matched_findings:
+        for finding in matched_findings[:5]:
             ground_truth.append(finding.to_ground_truth_dict())
-        top = findings[0]
+        top = matched_findings[0]
         top_card = patterns_by_id.get(top.pattern_id)
         top_title = str(top_card["title"]) if top_card else top.pattern_id
         learn_annotations.extend(
@@ -1117,10 +1686,9 @@ def build_session_bundle(
             }
         )
 
-    # Fix preview from primary pattern
     lead_card = patterns_by_id.get(primary_ids[0]) if primary_ids else None
-    if findings and lead_card:
-        lead_finding = findings[0]
+    if matched_findings and lead_card:
+        lead_finding = matched_findings[0]
         prompt_template = (
             f"[{lead_finding.pattern_id}: {lead_card['title']}] の原則に基づき、"
             f"`{lead_finding.file}` の L{lead_finding.start_line}–L{lead_finding.end_line} を修正してください。"
@@ -1136,9 +1704,8 @@ def build_session_bundle(
         prompt_template = "変更差分の入出力契約と異常系ハンドリングを明確にし、境界値テストを追加してください。"
         after_code = "// No critical code diff detected."
 
-    # 3-tier guided hints (strictly levels 1, 2, 3)
-    if findings:
-        f0 = findings[0]
+    if matched_findings:
+        f0 = matched_findings[0]
         c0 = patterns_by_id.get(f0.pattern_id)
         c0_q = str(c0["signal"]["question"]) if c0 else "異常系と境界条件を確認してください。"
         c0_title = str(c0["title"]) if c0 else f0.pattern_id
@@ -1189,9 +1756,9 @@ def build_session_bundle(
         f"「{feature_title}」の差分（Critical {len(triage.critical_files)} 件 / "
         f"Boilerplate {len(triage.boilerplate_files)} 件）を {mode} モード用にバンドルしました。"
     )
-    if findings:
+    if matched_findings:
         if mode == "learn":
-            summary += f" 決定論的スキャンで {len(findings)} 件のシグナル（{', '.join(primary_ids)}）を検出しています。"
+            summary += f" 決定論的スキャンで {len(matched_findings)} 件のシグナル（{', '.join(primary_ids)}）を検出しています。"
         else:
             summary += " 変更差分とデータフローを確認し、潜在的な問題点と修正方針を特定してください。"
 
@@ -1216,566 +1783,8 @@ def build_session_bundle(
 
 
 # ---------------------------------------------------------------------------
-# Subcommand 4: sabotage (Deterministic Dojo challenges for ALL 20 patterns)
+# Subcommand 4: sabotage (Data-driven unseen Dojo challenges from challenges.json)
 # ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class SabotageSpec:
-    pattern_id: str
-    feature_title: str
-    summary: str
-    file_path: str
-    triage_reason: str
-    dataflow_mermaid: str
-    start_line: int
-    context_before: tuple[str, ...]
-    removed: tuple[str, ...]
-    added: tuple[str, ...]
-    context_after: tuple[str, ...]
-    bug_offset_start: int
-    bug_offset_end: int
-    explanation: str
-    fix_suggestion: str
-    after_code: str
-    hint_l1: str
-    hint_l2: str
-
-
-def _make_unified_diff(
-    file_path: str,
-    start_line: int,
-    context_before: Sequence[str],
-    removed: Sequence[str],
-    added: Sequence[str],
-    context_after: Sequence[str],
-) -> tuple[str, int, int]:
-    """Generate an exact unified diff and return (diff_text, first_added_line, last_added_line)."""
-    old_count = len(context_before) + len(removed) + len(context_after)
-    new_count = len(context_before) + len(added) + len(context_after)
-    lines: list[str] = [
-        f"--- a/{file_path}",
-        f"+++ b/{file_path}",
-        f"@@ -{start_line},{old_count} +{start_line},{new_count} @@",
-    ]
-    lines.extend(f" {line}" for line in context_before)
-    lines.extend(f"-{line}" for line in removed)
-    lines.extend(f"+{line}" for line in added)
-    lines.extend(f" {line}" for line in context_after)
-
-    first_added = start_line + len(context_before)
-    last_added = first_added + max(0, len(added) - 1)
-    return ("\n".join(lines), first_added, last_added)
-
-
-_BOILERPLATE_LOCK_DIFF = "\n".join(
-    [
-        "--- a/workbench/package-lock.json",
-        "+++ b/workbench/package-lock.json",
-        "@@ -10,4 +10,4 @@",
-        '   "packages": {',
-        '     "": {',
-        '-      "version": "1.0.0"',
-        '+      "version": "1.0.1"',
-        "     }",
-    ]
-)
-
-SABOTAGE_SPECS: Mapping[str, SabotageSpec] = {
-    "L1-01": SabotageSpec(
-        pattern_id="L1-01",
-        feature_title="実戦演習: マスタリー一覧読み込み処理の更新",
-        summary="D1 SQLite からマスタリー行を取得するストア関数の変更差分を監査します。",
-        file_path="workbench/db/masteryStore.ts",
-        triage_reason="永続化ストア層のデータ取得変更のため監査対象",
-        dataflow_mermaid='flowchart LR\n  API["API / Routes: submit.ts"] --> DB["DB / Storage: masteryStore.ts"]',
-        start_line=14,
-        context_before=("export async function loadMasteryRows(db: D1Database): Promise<MasteryRow[]> {",),
-        removed=("  const result = await db.prepare('SELECT * FROM mastery').all<MasteryRow>();", "  return result.results;"),
-        added=(
-            "  try {",
-            "    const result = await db.prepare('SELECT * FROM mastery').all();",
-            "    return (result as any).results;",
-            "  } catch (err) {",
-            "    return [];",
-            "  }",
-        ),
-        context_after=("}",),
-        bug_offset_start=2,
-        bug_offset_end=5,
-        explanation="`as any` で型検査を回避したうえで、catch 節が DB 障害を握りつぶして空配列 `[]` を返しています。障害時と未登録時が区別できず、上流が全パターン未習得と誤判定します。",
-        fix_suggestion="型付きクエリとスキーマ検証に戻し、DB 例外を空配列へすり替えず呼び出し元へ伝播させてください。",
-        after_code="export async function loadMasteryRows(db: D1Database): Promise<MasteryRow[]> {\n  const result = await db.prepare('SELECT * FROM mastery').all<MasteryRow>();\n  return result.results;\n}",
-        hint_l1="DB 読み込み失敗時に呼び出し元へ何が返るかを追ってください。",
-        hint_l2="`masteryStore.ts` の try/catch と型キャストを確認してください。",
-    ),
-    "L1-02": SabotageSpec(
-        pattern_id="L1-02",
-        feature_title="実戦演習: 復習ステップ計算ヘルパーの整理",
-        summary="次回ステップ番号を算出するユーティリティ関数の変更差分を監査します。",
-        file_path="workbench/db/intervalCalc.ts",
-        triage_reason="ドメイン計算ロジックの変更のため監査対象",
-        dataflow_mermaid='flowchart LR\n  INPUT["学習結果入力"] --> DOMAIN["Domain: intervalCalc.ts"]',
-        start_line=8,
-        context_before=("export function nextStepIndex(current: number, maxIndex: number): number {",),
-        removed=("  return Math.min(current + 1, maxIndex);",),
-        added=(
-            "  // increment counter by one",
-            "  const next = current + 1;",
-            "  // check if next exceeds maxIndex",
-            "  const bounded = Math.min(next, maxIndex);",
-            "  // return result",
-            "  return bounded;",
-        ),
-        context_after=("}",),
-        bug_offset_start=0,
-        bug_offset_end=4,
-        explanation="コードを読めば自明な What（カウンタ加算・上限判定・返却）を言い換えただけのコメントが並んでおり、将来の修正時に実コードと乖離するノイズになります。",
-        fix_suggestion="コードの言い換えコメントをすべて削除し、必要な設計意図（Why）だけを残してください。",
-        after_code="export function nextStepIndex(current: number, maxIndex: number): number {\n  return Math.min(current + 1, maxIndex);\n}",
-        hint_l1="ロジックそのものより、追加されたコメントが新しい情報を与えているかを確認してください。",
-        hint_l2="What の言い換えと Why（制約・理由）の違いに注目してください。",
-    ),
-    "L1-03": SabotageSpec(
-        pattern_id="L1-03",
-        feature_title="実戦演習: フィルタ用クエリ解析ユーティリティの変更",
-        summary="検索条件のクエリ文字列をオブジェクトへ変換する共通関数の変更差分を監査します。",
-        file_path="workbench/shared/queryParams.ts",
-        triage_reason="共通パースユーティリティの変更のため監査対象",
-        dataflow_mermaid='flowchart LR\n  API["URL Query"] --> DOMAIN["Domain: queryParams.ts"]',
-        start_line=5,
-        context_before=("export function parseFilterQuery(rawQuery: string): Record<string, string> {",),
-        removed=("  return Object.fromEntries(new URLSearchParams(rawQuery));",),
-        added=(
-            "  const out: Record<string, string> = {};",
-            "  for (const pair of rawQuery.replace(/^\\?/, '').split('&')) {",
-            "    const [k, v] = pair.split('=');",
-            "    if (k) out[k] = v ?? '';",
-            "  }",
-            "  return out;",
-        ),
-        context_after=("}",),
-        bug_offset_start=1,
-        bug_offset_end=4,
-        explanation="`URLSearchParams` を使わず `split('&')` / `split('=')` を手書きしているため、`%20` や `+`、値に `=` を含むクエリでエンコード漏れ・値欠損が起きます。",
-        fix_suggestion="標準の `new URLSearchParams(rawQuery)` を使ってデコードと境界処理を一貫させてください。",
-        after_code="export function parseFilterQuery(rawQuery: string): Record<string, string> {\n  return Object.fromEntries(new URLSearchParams(rawQuery));\n}",
-        hint_l1="URL エンコード文字や値に含まれる `=` がどう扱われるかを確認してください。",
-        hint_l2="言語標準の URL パース API で置き換えられないか確認してください。",
-    ),
-    "L1-04": SabotageSpec(
-        pattern_id="L1-04",
-        feature_title="実戦演習: セッション参照モジュールの構成変更",
-        summary="ID 指定で監査セッションを取得するデータ参照モジュールの変更差分を監査します。",
-        file_path="workbench/db/sessionLookup.ts",
-        triage_reason="データ参照モジュールの関数構成変更のため監査対象",
-        dataflow_mermaid='flowchart LR\n  API["API Route"] --> DOMAIN["Domain: sessionLookup.ts"]',
-        start_line=10,
-        context_before=("import { findSessionById } from './queries';",),
-        removed=("export const loadAuditSession = findSessionById;",),
-        added=(
-            "function executeSessionFetch(sessionId: string) { return findSessionById(sessionId); }",
-            "export function fetchAuditSessionById(sessionId: string) { return executeSessionFetch(sessionId); }",
-        ),
-        context_after=("",),
-        bug_offset_start=0,
-        bug_offset_end=1,
-        explanation="検証も変換も行わずに `sessionId` をそのまま次へ渡すだけの2重ラッパーが追加され、コールスタックと認知負荷だけを増やしています。",
-        fix_suggestion="独自の責務を持たない横流しラッパーを削除し、`findSessionById` を直接参照してください。",
-        after_code="import { findSessionById } from './queries';\nexport { findSessionById };",
-        hint_l1="新しく追加された関数群がそれぞれ独自の変換・検証責務を持っているか確認してください。",
-        hint_l2="引数の受け渡しだけを行っている関数がないか見てください。",
-    ),
-    "L1-05": SabotageSpec(
-        pattern_id="L1-05",
-        feature_title="実戦演習: セッションスコア集計関数の更新",
-        summary="回答履歴からセッション別のスコアマップを構築する集計関数の変更差分を監査します。",
-        file_path="workbench/db/scoreSummary.ts",
-        triage_reason="スコア集計ロジックの変更のため監査対象",
-        dataflow_mermaid='flowchart LR\n  DB["Attempts"] --> DOMAIN["Domain: scoreSummary.ts"]',
-        start_line=12,
-        context_before=("export function indexScores(entries: Array<{ id: string; score: number | null }>) {",),
-        removed=("  const valid = entries.filter((item) => item.score != null);", "  return Object.fromEntries(valid.map((item) => [item.id, item.score]));"),
-        added=(
-            "  const validScores = entries.map((item) => item.score).filter(Boolean);",
-            "  return entries.reduce((acc, item) => ({ ...acc, [item.id]: item.score ?? 0 }), {} as Record<string, number>);",
-        ),
-        context_after=("}",),
-        bug_offset_start=0,
-        bug_offset_end=1,
-        explanation="`.filter(Boolean)` が正当な `0` 点まで削除し、さらに `.reduce` 内の `{ ...acc, ... }` が毎回全体コピーを行う O(N^2) 計算量劣化を引き起こしています。",
-        fix_suggestion="`.filter((s) => s != null)` で nullish のみ除外し、`Object.fromEntries` または通常の `for...of` で O(N) 構築してください。",
-        after_code="export function indexScores(entries: Array<{ id: string; score: number | null }>): Record<string, number> {\n  const valid = entries.filter((item): item is { id: string; score: number } => item.score != null);\n  return Object.fromEntries(valid.map((item) => [item.id, item.score]));\n}",
-        hint_l1="スコアが `0` の要素と、要素数 N が増えたときの計算量を確認してください。",
-        hint_l2="`.filter(Boolean)` と `.reduce` のスプレッド構文に注目してください。",
-    ),
-    "L2-01": SabotageSpec(
-        pattern_id="L2-01",
-        feature_title="実戦演習: セッション完了エンドポイントの実装更新",
-        summary="監査セッション完了リクエストを受け取る API ルート処理の変更差分を監査します。",
-        file_path="workbench/routes/api/sessions/[id]/complete.ts",
-        triage_reason="外部入力を受け取る API ルート境界のため監査対象",
-        dataflow_mermaid='flowchart LR\n  UI["UI"] --> API["API: complete.ts"]\n  API --> DB["D1 SQLite"]',
-        start_line=18,
-        context_before=("export default defineHandler(async (event) => {", "  const id = event.context.params.id;"),
-        removed=("  return completeSession(event.context.db, id);",),
-        added=(
-            "  const row = await db.prepare('SELECT interval_days FROM mastery WHERE pattern_id = ?').bind(id).first();",
-            "  const nextDays = row.interval_days === 1 ? 3 : row.interval_days === 3 ? 7 : 14;",
-            "  await db.prepare('UPDATE mastery SET interval_days = ?, stage = ? WHERE pattern_id = ?').bind(nextDays, 'mastered', id).run();",
-            "  return { ok: true, nextDays };",
-        ),
-        context_after=("});",),
-        bug_offset_start=0,
-        bug_offset_end=2,
-        explanation="HTTP ハンドラ内に直接 SQL と間隔反復の業務ルールが混在しており、ハンドラ以外からの再利用や純粋な単体テストができなくなっています。",
-        fix_suggestion="間隔計算は純粋な domain 関数へ、SQL 実行は repository 層へ分離し、ハンドラは入力検証とレスポンス整形に限定してください。",
-        after_code="export default defineHandler(async (event) => {\n  const id = parsePatternId(event.context.params.id);\n  return await recordSessionCompletion(event.context.db, id);\n});",
-        hint_l1="HTTP 層・ドメイン層・永続化層の責務が分離されているかデータフローを確認してください。",
-        hint_l2="API ハンドラの中で SQL と業務ルールを両方実行していないか見てください。",
-    ),
-    "L2-02": SabotageSpec(
-        pattern_id="L2-02",
-        feature_title="実戦演習: ワークベンチタイマー表示コンポーネントの更新",
-        summary="経過秒数に応じて残り時間とボタン表示を切り替える React コンポーネントの変更差分を監査します。",
-        file_path="workbench/pages/AuditTimer.tsx",
-        triage_reason="UI コンポーネントの画面状態変更のため監査対象",
-        dataflow_mermaid='flowchart LR\n  UI["UI / Pages: AuditTimer.tsx"] --> API["Hint API"]',
-        start_line=15,
-        context_before=("export function AuditTimer({ elapsedSeconds }: { elapsedSeconds: number }) {",),
-        removed=("  const remainingSeconds = Math.max(0, 60 - elapsedSeconds);", "  const canUnlockHint = remainingSeconds === 0;"),
-        added=(
-            "  const [remainingSeconds, setRemainingSeconds] = useState(60);",
-            "  const [canUnlockHint, setCanUnlockHint] = useState(false);",
-            "  useEffect(() => {",
-            "    const rem = Math.max(0, 60 - elapsedSeconds);",
-            "    setRemainingSeconds(rem);",
-            "    setCanUnlockHint(rem === 0);",
-            "  }, [elapsedSeconds]);",
-        ),
-        context_after=("  return <div>{remainingSeconds}s {canUnlockHint ? '解放可' : '待機中'}</div>;", "}"),
-        bug_offset_start=0,
-        bug_offset_end=6,
-        explanation="`elapsedSeconds` から一意に決まる値を別 State と `useEffect` で二重管理しており、1フレーム分の不整合表示と不要な再レンダリングが発生します。",
-        fix_suggestion="派生用の `useState` と `useEffect` を削除し、単一ソース `elapsedSeconds` からレンダリング中に直接計算してください。",
-        after_code="export function AuditTimer({ elapsedSeconds }: { elapsedSeconds: number }) {\n  const remainingSeconds = Math.max(0, 60 - elapsedSeconds);\n  const canUnlockHint = remainingSeconds === 0;\n  return <div>{remainingSeconds}s {canUnlockHint ? '解放可' : '待機中'}</div>;\n}",
-        hint_l1="単一情報源（SSoT）である props から直接導出できる値が State 化されていないか確認してください。",
-        hint_l2="`useEffect` の中で `setState` を呼んで同期している箇所に注目してください。",
-    ),
-    "L2-03": SabotageSpec(
-        pattern_id="L2-03",
-        feature_title="実戦演習: ルール見出しフォーマット関数の更新",
-        summary="ルール出力時のタイトル表示を整形する DB モジュールの変更差分を監査します。",
-        file_path="workbench/db/ruleFormatting.ts",
-        triage_reason="共有モジュールの参照構造変更のため監査対象",
-        dataflow_mermaid='flowchart LR\n  UI["UI / Pages"] --> DOMAIN["DB / Format: ruleFormatting.ts"]',
-        start_line=1,
-        context_before=("import type { PatternCard } from '../shared/types';",),
-        removed=("const DEFAULT_BADGE = '[PRIORITY]';",),
-        added=(
-            "import { renderRuleBadge } from '../../../workbench/pages/components/RuleBadge';",
-            "export function formatRuleTitle(card: PatternCard): string {",
-            "  return `${renderRuleBadge(card.lens)} ${card.title}`;",
-            "}",
-        ),
-        context_after=("",),
-        bug_offset_start=0,
-        bug_offset_end=2,
-        explanation="DB/ドメイン層から UI コンポーネント内部へ `../../../` で逆方向依存しており、循環依存とサーバービルド破綻・変更波及拡大を招きます。",
-        fix_suggestion="共有定数や純粋フォーマット関数を `shared/` へ切り出し、UI -> Domain -> Shared の一方向依存を保ってください。",
-        after_code="import type { PatternCard } from '../shared/types';\nexport function formatRuleTitle(card: PatternCard): string {\n  return `[${card.lens.toUpperCase()}] ${card.title}`;\n}",
-        hint_l1="依存の矢印が下位層から上位層へ逆流していないか確認してください。",
-        hint_l2="深い相対パス `../../../` のインポート先に注目してください。",
-    ),
-    "L2-04": SabotageSpec(
-        pattern_id="L2-04",
-        feature_title="実戦演習: 次回学習モード選択ロジックの拡張",
-        summary="マスタリー状態から次回セッションの学習モードを決定するドメイン関数の変更差分を監査します。",
-        file_path="workbench/domain/sessionSelector.ts",
-        triage_reason="ドメインロジックの引数インターフェース変更のため監査対象",
-        dataflow_mermaid='flowchart LR\n  API["API Route"] --> DOMAIN["Domain: sessionSelector.ts"]',
-        start_line=6,
-        context_before=("import type { MasteryRecord } from '../shared/types';",),
-        removed=("export function pickNextMode(patternId: string, mastery: MasteryRecord): string {",),
-        added=(
-            "export function pickNextMode(req: { headers: Record<string, string>; query: Record<string, string> }, mastery: MasteryRecord): string {",
-            "  const forceMode = req.headers['x-audit-mode'] ?? req.query.mode;",
-            "  if (forceMode === 'dojo') return 'dojo';",
-        ),
-        context_after=("  return mastery.guidedClears >= 2 ? 'dojo' : 'guided';", "}"),
-        bug_offset_start=0,
-        bug_offset_end=2,
-        explanation="ドメイン関数が `req.headers` / `req.query` に直接結合しており、CLI や単体テストから呼び出しにくいうえにヘッダー経由でビジネスルールが迂回されます。",
-        fix_suggestion="HTTP 層で入力をドメイン値オブジェクトへ変換してから渡し、ドメイン層から `req` 参照を完全に除去してください。",
-        after_code="export function pickNextMode(mastery: MasteryRecord): 'learn' | 'guided' | 'dojo' {\n  if (mastery.learnCompleted === 0) return 'learn';\n  return mastery.guidedClears >= 2 ? 'dojo' : 'guided';\n}",
-        hint_l1="ドメイン関数がどのインフラ固有オブジェクトを受け取っているか確認してください。",
-        hint_l2="関数シグネチャの `req.headers` / `req.query` への直接依存に注目してください。",
-    ),
-    "L2-05": SabotageSpec(
-        pattern_id="L2-05",
-        feature_title="実戦演習: セッションバンドル読み込みサービスの更新",
-        summary="JSON 文字列からセッションバンドルを構築するサービス関数の変更差分を監査します。",
-        file_path="workbench/services/bundleLoader.ts",
-        triage_reason="サービス境界のパース処理変更のため監査対象",
-        dataflow_mermaid='flowchart LR\n  API["API"] --> DOMAIN["Services: bundleLoader.ts"]',
-        start_line=10,
-        context_before=("export function parseBundleJson(raw: string): SessionBundle {",),
-        removed=("  return SessionBundleSchema.parse(JSON.parse(raw));",),
-        added=(
-            "  try {",
-            "    return SessionBundleSchema.parse(JSON.parse(raw));",
-            "  } catch (err) {",
-            "    throw new Error('Failed to load bundle');",
-            "  }",
-        ),
-        context_after=("}",),
-        bug_offset_start=2,
-        bug_offset_end=4,
-        explanation="元の例外 `err`（JSON 構文エラー位置や Zod バリデーション項目）を `cause` に渡さず破棄しているため、運用時の原因特定が不可能になります。",
-        fix_suggestion="`throw new BundleParseError('バンドル解析に失敗しました', { cause: err })` のように元例外を連鎖させてください。",
-        after_code="export function parseBundleJson(raw: string): SessionBundle {\n  try {\n    return SessionBundleSchema.parse(JSON.parse(raw));\n  } catch (err) {\n    throw new Error('バンドルJSONの検証に失敗しました', { cause: err });\n  }\n}",
-        hint_l1="例外が再送出されたとき、元のエラー原因が保持されているか確認してください。",
-        hint_l2="`catch (err)` 内の `throw new Error(...)` に `{ cause: err }` があるか確認してください。",
-    ),
-    "L3-01": SabotageSpec(
-        pattern_id="L3-01",
-        feature_title="実戦演習: セッション詳細取得 API のクエリ更新",
-        summary="指定されたセッション ID の詳細情報を返す API ハンドラの変更差分を監査します。",
-        file_path="workbench/routes/api/sessions/[id].ts",
-        triage_reason="認証済みユーザーが利用する API エンドポイントのため監査対象",
-        dataflow_mermaid='flowchart LR\n  UI["Client"] --> API["API: sessions/[id].ts"]\n  API --> DB["D1 sessions"]',
-        start_line=12,
-        context_before=("export default defineHandler(async (event) => {", "  const sessionId = event.context.params.id;"),
-        removed=("  const row = await db.prepare('SELECT * FROM sessions WHERE id = ? AND owner_id = ?').bind(sessionId, currentUser.id).first();",),
-        added=(
-            "  const row = await db.prepare('SELECT * FROM sessions WHERE id = ?').bind(sessionId).first();",
-            "  if (!row) return new Response(null, { status: 404 });",
-            "  return row;",
-        ),
-        context_after=("});",),
-        bug_offset_start=0,
-        bug_offset_end=2,
-        explanation="リクエストの `params.id` だけで `sessions` を取得しており、認証ユーザーとリソース所有者の一致チェックが欠落しているため他者のセッションを閲覧できます（IDOR）。",
-        fix_suggestion="WHERE 句に `AND owner_id = ?` を加えるか、認可ガードで所有者一致を必ず検証してください。",
-        after_code="const row = await db.prepare('SELECT * FROM sessions WHERE id = ? AND owner_id = ?').bind(sessionId, currentUser.id).first();",
-        hint_l1="リクエストパラメータの ID から DB レコードを引く際に誰の所有物か確認しているか追ってください。",
-        hint_l2="SQL の `WHERE id = ?` に所有者条件が不足していないか確認してください。",
-    ),
-    "L3-02": SabotageSpec(
-        pattern_id="L3-02",
-        feature_title="実戦演習: 通知コールバック送信 API の実装変更",
-        summary="指定された通知先 URL へ完了イベントを POST 送信する API ハンドラの変更差分を監査します。",
-        file_path="workbench/routes/api/notify.ts",
-        triage_reason="外部 HTTP 送信を行う API 境界のため監査対象",
-        dataflow_mermaid='flowchart LR\n  UI["Client Request"] --> API["API: notify.ts"]\n  API --> EXT["Target Endpoint"]',
-        start_line=9,
-        context_before=("export default defineHandler(async (event) => {", "  const body = await readBody<{ webhookUrl: string }>(event);"),
-        removed=("  assertAllowedWebhookUrl(body.webhookUrl);", "  const res = await fetch(body.webhookUrl, { method: 'POST', redirect: 'error' });"),
-        added=(
-            "  const res = await fetch(body.webhookUrl, { method: 'POST' });",
-            "  return { status: res.status };",
-        ),
-        context_after=("});",),
-        bug_offset_start=0,
-        bug_offset_end=0,
-        explanation="クライアント由来の `body.webhookUrl` を許可スキーム・許可ホスト検証なしで `fetch` しており、クラウドメタデータ IP（169.254.169.254）や内部サービスへの SSRF が可能です。",
-        fix_suggestion="スキーム・許可ホストの厳格な allowlist 検証と、`redirect: 'error'`（またはリダイレクト先再検証）を強制してください。",
-        after_code="assertAllowedWebhookUrl(body.webhookUrl);\nconst res = await fetch(body.webhookUrl, { method: 'POST', redirect: 'error' });",
-        hint_l1="ユーザー入力がサーバー側 HTTP クライアントの送信先 URL へ直接渡されていないか確認してください。",
-        hint_l2="`fetch(body.webhookUrl)` にホスト allowlist 検証とリダイレクト抑止があるか見てください。",
-    ),
-    "L3-03": SabotageSpec(
-        pattern_id="L3-03",
-        feature_title="実戦演習: サンプルパッチ読み込みエンドポイントの更新",
-        summary="指定名のパッチファイル内容をテキストとして返す API 処理の変更差分を監査します。",
-        file_path="workbench/routes/api/patches/read.ts",
-        triage_reason="ファイル読み込みを行う API 境界のため監査対象",
-        dataflow_mermaid='flowchart LR\n  UI["Client Request"] --> API["API: patches/read.ts"]\n  API --> FS["Patch Storage"]',
-        start_line=11,
-        context_before=("import path from 'node:path';", "import fs from 'node:fs/promises';", "const BASE_DIR = path.resolve('samples/patches');"),
-        removed=("  const safePath = await resolveContainedPath(BASE_DIR, filePath);", "  return await fs.readFile(safePath, 'utf-8');"),
-        added=(
-            "export async function readPatch(filePath: string): Promise<string> {",
-            "  const target = path.join(BASE_DIR, filePath);",
-            "  return await fs.readFile(target, 'utf-8');",
-            "}",
-        ),
-        context_after=("",),
-        bug_offset_start=1,
-        bug_offset_end=2,
-        explanation="`path.join(BASE_DIR, filePath)` は `../../.env` やシンボリックリンクの脱出を防げず、ベースディレクトリ外の任意ファイル読み取りを許します。",
-        fix_suggestion="`fs.realpath` で正規化したパスが `BASE_DIR + path.sep` で始まることを検証してから読み込んでください。",
-        after_code="const baseReal = await fs.realpath(BASE_DIR);\nconst resolved = await fs.realpath(path.resolve(baseReal, filePath));\nif (!resolved.startsWith(baseReal + path.sep)) throw new Error('Invalid path');\nreturn await fs.readFile(resolved, 'utf-8');",
-        hint_l1="`filePath` に `../../etc/passwd` のような相対パスが渡されたときの挙動を追ってください。",
-        hint_l2="`path.join` の後に `realpath` とベースディレクトリ包含検証があるか確認してください。",
-    ),
-    "L3-04": SabotageSpec(
-        pattern_id="L3-04",
-        feature_title="実戦演習: パターン検索クエリ実装の更新",
-        summary="入力キーワードでパターン一覧を部分一致検索する API 関数の変更差分を監査します。",
-        file_path="workbench/routes/api/patterns/search.ts",
-        triage_reason="検索条件を受け取る DB クエリ境界のため監査対象",
-        dataflow_mermaid='flowchart LR\n  UI["Search Input"] --> API["API: patterns/search.ts"]\n  API --> DB["D1 SQLite"]',
-        start_line=10,
-        context_before=("export async function searchPatterns(db: D1Database, keyword: string) {",),
-        removed=("  return db.prepare('SELECT id, title FROM patterns WHERE title LIKE ?').bind(`%${keyword}%`).all();",),
-        added=(
-            "  const sql = `SELECT id, title FROM patterns WHERE title LIKE '%${keyword}%'`;",
-            "  return db.prepare(sql).all();",
-        ),
-        context_after=("}",),
-        bug_offset_start=0,
-        bug_offset_end=1,
-        explanation="ユーザー入力 `keyword` をテンプレートリテラルで SQL 文へ直接結合しており、SQL インジェクションによる任意データ抽出・改ざんが可能です。",
-        fix_suggestion="プレースホルダ `?` と `.bind(...)` を用いたプリペアドステートメントへ戻してください。",
-        after_code="export async function searchPatterns(db: D1Database, keyword: string) {\n  return db.prepare('SELECT id, title FROM patterns WHERE title LIKE ?').bind(`%${keyword}%`).all();\n}",
-        hint_l1="入力文字列 `keyword` にシングルクォート `'` が含まれた場合に SQL 文がどう変化するか追ってください。",
-        hint_l2="テンプレートリテラル `${keyword}` が SQL 文字列に埋め込まれている箇所を確認してください。",
-    ),
-    "L3-05": SabotageSpec(
-        pattern_id="L3-05",
-        feature_title="実戦演習: 段階ヒント解放処理の更新",
-        summary="セッションの解放済みヒント段階を 1 段階進める API 関数の変更差分を監査します。",
-        file_path="workbench/routes/api/sessions/[id]/hint.ts",
-        triage_reason="DB 状態更新を行う API 境界のため監査対象",
-        dataflow_mermaid='flowchart LR\n  UI["Client Action"] --> API["API: hint.ts"]\n  API --> DB["D1 sessions"]',
-        start_line=14,
-        context_before=("export async function unlockNextHint(db: D1Database, sessionId: string) {",),
-        removed=("  await db.prepare('UPDATE sessions SET unlocked_hint_level = unlocked_hint_level + 1 WHERE id = ? AND unlocked_hint_level < 3').bind(sessionId).run();",),
-        added=(
-            "  const row = await db.prepare('SELECT unlocked_hint_level FROM sessions WHERE id = ?').bind(sessionId).first<{ unlocked_hint_level: number }>();",
-            "  const nextLevel = row.unlocked_hint_level + 1;",
-            "  if (nextLevel <= 3) {",
-            "    await db.prepare('UPDATE sessions SET unlocked_hint_level = ? WHERE id = ?').bind(nextLevel, sessionId).run();",
-            "  }",
-        ),
-        context_after=("}",),
-        bug_offset_start=0,
-        bug_offset_end=4,
-        explanation="SELECT で読んだ値にアプリ側で `+ 1` してから無条件 UPDATE しているため、並列リクエスト時に同じ値を二重更新したり上限判定が競合します（TOCTOU）。",
-        fix_suggestion="単一の条件付き原子 UPDATE（`SET unlocked_hint_level = unlocked_hint_level + 1 WHERE id = ? AND unlocked_hint_level < 3`）で更新してください。",
-        after_code="await db.prepare('UPDATE sessions SET unlocked_hint_level = unlocked_hint_level + 1 WHERE id = ? AND unlocked_hint_level < 3').bind(sessionId).run();",
-        hint_l1="2つのリクエストが同時に SELECT を実行した場合に何が起きるか追ってください。",
-        hint_l2="Read-Modify-Write パターンが DB 側の原子更新になっているか確認してください。",
-    ),
-    "L3-06": SabotageSpec(
-        pattern_id="L3-06",
-        feature_title="実戦演習: API エラー整形ミドルウェアの更新",
-        summary="未処理例外を JSON 形式の API エラー応答へ変換するミドルウェアの変更差分を監査します。",
-        file_path="workbench/middleware/errorResponse.ts",
-        triage_reason="共通ミドルウェアの応答整形処理のため監査対象",
-        dataflow_mermaid='flowchart LR\n  API["Route Handler"] --> MW["Middleware: errorResponse.ts"]\n  MW --> UI["HTTP JSON Response"]',
-        start_line=8,
-        context_before=("export function formatApiError(err: Error, authorization: string) {",),
-        removed=("  return { error: { code: 'INTERNAL_ERROR', message: '処理中にエラーが発生しました。' } };",),
-        added=(
-            "  console.error('Auth failed for token:', authorization);",
-            "  return { error: { code: 'INTERNAL_ERROR', message: err.message, stack: err.stack } };",
-        ),
-        context_after=("}",),
-        bug_offset_start=0,
-        bug_offset_end=1,
-        explanation="レスポンスへ `err.stack` を直接返し、さらに認証トークンを含む `authorization` をログへ平文出力しているため、内部構造と資格情報が漏洩します。",
-        fix_suggestion="クライアントには汎用エラーコードとメッセージのみ返し、資格情報はログから除外またはマスクしてください。",
-        after_code="export function formatApiError(_err: Error) {\n  return { error: { code: 'INTERNAL_ERROR', message: '処理中にエラーが発生しました。' } };\n}",
-        hint_l1="クライアントレスポンスとサーバーログに内部情報や機密情報が含まれていないか確認してください。",
-        hint_l2="`err.stack` と `authorization` の出力箇所に注目してください。",
-    ),
-    "L4-01": SabotageSpec(
-        pattern_id="L4-01",
-        feature_title="実戦演習: タイマー設定正規化関数の更新",
-        summary="オプション未指定時の既定値を補完する設定正規化関数の変更差分を監査します。",
-        file_path="workbench/shared/timerConfig.ts",
-        triage_reason="共通オプション正規化ロジックの変更のため監査対象",
-        dataflow_mermaid='flowchart LR\n  INPUT["Config Options"] --> DOMAIN["Shared: timerConfig.ts"]',
-        start_line=6,
-        context_before=("export function normalizeTimerOptions(opts: { timeout?: number; offset?: number }) {",),
-        removed=("  return { timeout: opts.timeout ?? 60, offset: opts.offset ?? 0 };",),
-        added=(
-            "  const timeout = opts.timeout || 60;",
-            "  const offset = opts.offset || 10;",
-            "  return { timeout, offset };",
-        ),
-        context_after=("}",),
-        bug_offset_start=0,
-        bug_offset_end=1,
-        explanation="`||` を使っているため、明示的に指定された `timeout: 0`（即時解放）や `offset: 0`（先頭ページ）が falsy とみなされて既定値にすり替わります。",
-        fix_suggestion="Nullish Coalescing（`??`）へ置き換え、`0` と `undefined` の双方を検証する境界値テストを追加してください。",
-        after_code="export function normalizeTimerOptions(opts: { timeout?: number; offset?: number }) {\n  return { timeout: opts.timeout ?? 60, offset: opts.offset ?? 0 };\n}",
-        hint_l1="入力値として `0` を渡したときに期待どおりの値になるか確認してください。",
-        hint_l2="`||` 演算子が falsy な `0` をどう扱うかに注目してください。",
-    ),
-    "L4-02": SabotageSpec(
-        pattern_id="L4-02",
-        feature_title="実戦演習: Dojo 解放条件テストケースの更新",
-        summary="Dojo 解放判定ロジックを対象とした単体テストファイルの変更差分を監査します。",
-        file_path="workbench/tests/dojoGate.test.ts",
-        triage_reason="単体テストファイルの検証ロジック変更のため監査対象",
-        dataflow_mermaid='flowchart LR\n  TEST["Tests: dojoGate.test.ts"] -. 検証 .-> DOMAIN["Domain: assertDojoEligible"]',
-        start_line=9,
-        context_before=("it('rejects dojo when guidedClears < 2', () => {",),
-        removed=("  expect(() => assertDojoEligible(['L1-01'], unseenMap)).toThrow();",),
-        added=(
-            "  const assertDojoEligibleMock = vi.fn().mockReturnValue(false);",
-            "  expect(assertDojoEligibleMock('L1-01')).toBe(false);",
-        ),
-        context_after=("});",),
-        bug_offset_start=0,
-        bug_offset_end=1,
-        explanation="本物の `assertDojoEligible` を一切呼ばず、自分で作ったモックの戻り値 `false` を検証しているだけのトートロジーテストになっており、実装バグを全く検出できません。",
-        fix_suggestion="モックを削除し、実関数の `assertDojoEligible` へ `guidedClears: 0` と `1` の実データを渡して例外送出を検証してください。",
-        after_code="it('rejects dojo when guidedClears < 2', () => {\n  expect(() => assertDojoEligible(['L1-01'], unseenMap)).toThrow(ModeGateError);\n});",
-        hint_l1="このテストがプロダクションコードの実装を1行でも実行しているか確認してください。",
-        hint_l2="`vi.fn().mockReturnValue(...)` の戻り値をそのまま `expect` していないか見てください。",
-    ),
-    "L4-03": SabotageSpec(
-        pattern_id="L4-03",
-        feature_title="実戦演習: レスポンス秘匿テストスイートの更新",
-        summary="進行中セッションの秘匿仕様を確認するテストファイルの変更差分を監査します。",
-        file_path="workbench/tests/redaction.test.ts",
-        triage_reason="回帰テストスイートの変更のため監査対象",
-        dataflow_mermaid='flowchart LR\n  TEST["Tests: redaction.test.ts"] -. 検証 .-> DOMAIN["Domain: redactSession"]',
-        start_line=14,
-        context_before=("describe('Dojo redaction', () => {",),
-        removed=("  it('strips groundTruth and primaryPatternIds', () => {", "    const detail = redactSessionForClient(dojoSession, 'in_progress');", "    expect(detail.groundTruth).toBeNull();", "  });"),
-        added=(
-            "  it.skip('strips groundTruth and primaryPatternIds', () => {",
-            "    expect(true).toBe(true);",
-            "  });",
-        ),
-        context_after=("});",),
-        bug_offset_start=0,
-        bug_offset_end=2,
-        explanation="Dojo 答え漏洩を防ぐ重要なテストが `it.skip` と `expect(true).toBe(true)` で無効化されており、答え漏洩バグが CI を素通りします。",
-        fix_suggestion="`it.skip` を解除し、`groundTruth === null` と `primaryPatternIds` 秘匿を厳密にアサートしてください。",
-        after_code="  it('strips groundTruth and primaryPatternIds', () => {\n    const detail = redactSessionForClient(dojoSession, 'in_progress');\n    expect(detail.groundTruth).toBeNull();\n    expect(detail.primaryPatternIds).toEqual([]);\n  });",
-        hint_l1="テストが本当に実行され、具体的な仕様違反で落ちる構造か確認してください。",
-        hint_l2="`it.skip` と常に成功する `expect(true).toBe(true)` に注目してください。",
-    ),
-    "L4-04": SabotageSpec(
-        pattern_id="L4-04",
-        feature_title="実戦演習: ルール抽出ユニットテストの更新",
-        summary="マスタリー履歴から優先ルールを抽出する処理の単体テスト変更差分を監査します。",
-        file_path="workbench/tests/ruleExport.test.ts",
-        triage_reason="テストケースおよびフィクスチャ定義の変更のため監査対象",
-        dataflow_mermaid='flowchart LR\n  TEST["Tests: ruleExport.test.ts"] -. 検証 .-> DOMAIN["Domain: buildRuleExport"]',
-        start_line=11,
-        context_before=("it('prioritizes missed patterns', () => {",),
-        removed=("  const row = createMasteryRecord({ patternId: 'L3-01', dojoMisses: 2 });",),
-        added=(
-            "  const row = { id: 'L3-01', misses: 2 } as unknown as MasteryRecord;",
-            "  expect(row).toBeDefined();",
-        ),
-        context_after=("});",),
-        bug_offset_start=0,
-        bug_offset_end=1,
-        explanation="実スキーマのキー名（`patternId`, `dojoMisses`）と異なる `{ id, misses }` を `as unknown as MasteryRecord` で強制通過させており、契約破壊や `undefined` 参照を見逃します。",
-        fix_suggestion="型キャストを外し、Zod スキーマ準拠のファクトリ関数で完全な `MasteryRecord` を構築してテストしてください。",
-        after_code="  const row = MasteryRecordSchema.parse(createMasteryRecord({ patternId: 'L3-01', dojoMisses: 2 }));\n  const exported = buildRuleExport(patterns, [row]);\n  expect(exported.prioritizedPatterns[0]?.patternId).toBe('L3-01');",
-        hint_l1="テストデータのプロパティ名が実契約 `MasteryRecord` と一致しているか確認してください。",
-        hint_l2="`as unknown as MasteryRecord` で型エラーを握りつぶしていないか見てください。",
-    ),
-}
 
 
 def build_sabotage_bundle(
@@ -1783,9 +1792,11 @@ def build_sabotage_bundle(
     pattern_id: str,
     patterns: Sequence[Mapping[str, Any]],
     mastery_map: Mapping[str, MasteryRecord],
+    challenges: Mapping[str, Mapping[str, Any]] | None = None,
+    challenges_path: Path = DEFAULT_CHALLENGES_PATH,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Enforce Iron Rule (`guidedClears >= 2`) and build a realistic Dojo Sabotage SessionBundle."""
+    """Enforce Iron Rule (`guidedClears >= 2`) and build an unseen Dojo Sabotage SessionBundle."""
     patterns_by_id = {str(p["id"]): p for p in patterns}
     if pattern_id not in patterns_by_id:
         raise ValueError(f"未知のパターン ID です: {pattern_id!r}")
@@ -1793,27 +1804,41 @@ def build_sabotage_bundle(
     # IRON PEDAGOGICAL RULE: raises ModeGateError (CLI exit code 2) if guidedClears < 2
     assert_dojo_eligible(pattern_id, mastery_map)
 
-    card = patterns_by_id[pattern_id]
-    spec = SABOTAGE_SPECS[pattern_id]
-    diff_text, first_added, last_added = _make_unified_diff(
-        spec.file_path,
-        spec.start_line,
-        spec.context_before,
-        spec.removed,
-        spec.added,
-        spec.context_after,
+    challenge_bank = (
+        challenges if challenges is not None else load_challenges(challenges_path)
     )
-    gt_start = first_added + spec.bug_offset_start
-    gt_end = first_added + spec.bug_offset_end
+    challenge = challenge_bank.get(pattern_id)
+    if challenge is None:
+        raise ValueError(
+            f"パターン {pattern_id!r} の Sabotage 課題が {challenges_path} に定義されていません"
+        )
+
+    card = patterns_by_id[pattern_id]
+    file_path = str(challenge["file"])
+    diff_text = str(challenge["diff"])
+    gt_start = int(challenge["startLine"])
+    gt_end = int(challenge["endLine"])
+    explanation = str(challenge["explanation"])
+    fix_suggestion = str(challenge["fixSuggestion"])
+    after_code = str(challenge["afterCode"])
+
+    parsed_files = parse_unified_diff(
+        diff_text
+        if ("--- " in diff_text and "+++ " in diff_text)
+        else f"--- a/{file_path}\n+++ b/{file_path}\n{diff_text}"
+    )
+    hr = parsed_files[0].highlight_range if parsed_files else None
+    hl_start, hl_end = hr if hr is not None else (gt_start, gt_end)
+
     timestamp_tag = utc_now(now).strftime("%Y%m%d%H%M%S")
     opaque_suffix = secrets.token_hex(4)
 
     return {
         "id": f"sess-dojo-{timestamp_tag}-{opaque_suffix}",
-        "featureTitle": spec.feature_title,
-        "summary": spec.summary,
+        "featureTitle": str(challenge["featureTitle"]),
+        "summary": str(challenge["summary"]),
         "mode": "dojo",
-        "dataflowMermaid": spec.dataflow_mermaid,
+        "dataflowMermaid": str(challenge["dataflowMermaid"]),
         "deterministicChecks": [
             {
                 "tool": "typecheck",
@@ -1828,11 +1853,11 @@ def build_sabotage_bundle(
         ],
         "files": [
             {
-                "path": spec.file_path,
+                "path": file_path,
                 "importance": "critical",
-                "triageReason": spec.triage_reason,
+                "triageReason": str(challenge["triageReason"]),
                 "diff": diff_text,
-                "highlightRange": {"startLine": first_added, "endLine": last_added},
+                "highlightRange": {"startLine": hl_start, "endLine": hl_end},
             },
             {
                 "path": "workbench/package-lock.json",
@@ -1846,60 +1871,60 @@ def build_sabotage_bundle(
         "candidatePatternIds": [],
         "learnAnnotations": [
             {
-                "file": spec.file_path,
+                "file": file_path,
                 "line": gt_start,
                 "phase": "open",
                 "title": "Dojo 振り返り: 変更境界の確認",
-                "body": f"`{spec.file_path}` の L{gt_start}–L{gt_end} が今回の意図的注入箇所です。",
+                "body": f"`{file_path}` の L{gt_start}–L{gt_end} が今回の意図的注入箇所です。",
             },
             {
-                "file": spec.file_path,
+                "file": file_path,
                 "line": gt_start,
                 "phase": "diagnosis",
                 "title": f"[{pattern_id}] {card['title']}",
-                "body": spec.explanation,
+                "body": explanation,
             },
             {
-                "file": spec.file_path,
+                "file": file_path,
                 "line": gt_end,
                 "phase": "fix",
                 "title": "原則に基づく修正方針",
-                "body": spec.fix_suggestion,
+                "body": fix_suggestion,
             },
         ],
         "fixPreview": {
             "promptTemplate": (
-                f"[{pattern_id}: {card['title']}] の原則に基づき、`{spec.file_path}` の "
-                f"L{gt_start}–L{gt_end} を修正してください。理由: {spec.explanation} "
-                f"修正方針: {spec.fix_suggestion}"
+                f"[{pattern_id}: {card['title']}] の原則に基づき、`{file_path}` の "
+                f"L{gt_start}–L{gt_end} を修正してください。理由: {explanation} "
+                f"修正方針: {fix_suggestion}"
             ),
-            "afterCode": spec.after_code,
+            "afterCode": after_code,
         },
         "guidedHints": [
             {
                 "level": 1,
                 "title": "データフローと入出力境界",
-                "body": spec.hint_l1,
+                "body": str(challenge["hintL1"]),
             },
             {
                 "level": 2,
                 "title": "対象関数と確認観点",
-                "body": spec.hint_l2,
+                "body": str(challenge["hintL2"]),
             },
             {
                 "level": 3,
                 "title": "問題行・原則・修正方針",
-                "body": f"`{spec.file_path}` L{gt_start}–L{gt_end} は [{pattern_id}] {card['title']} に該当します。{spec.fix_suggestion}",
+                "body": f"`{file_path}` L{gt_start}–L{gt_end} は [{pattern_id}] {card['title']} に該当します。{fix_suggestion}",
             },
         ],
         "groundTruth": [
             {
                 "patternId": pattern_id,
-                "file": spec.file_path,
+                "file": file_path,
                 "startLine": gt_start,
                 "endLine": gt_end,
-                "explanation": spec.explanation,
-                "fixSuggestion": spec.fix_suggestion,
+                "explanation": explanation,
+                "fixSuggestion": fix_suggestion,
             }
         ],
     }
@@ -1920,7 +1945,7 @@ def _write_output_file(out_path: str, content: str) -> Path:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="coach.py",
-        description="AI Audit Coach CLI — JIT 講義・差分バンドル・Dojo Sabotage・ルール還元ツール",
+        description="AI Audit Coach CLI — 100パターン JIT 講義・差分バンドル・Dojo Sabotage・ルール還元ツール",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -1995,8 +2020,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     # validate-atlas
-    p_val = sub.add_parser("validate-atlas", help="atlas/patterns.json と samples/sessions.json の契約検証")
+    p_val = sub.add_parser(
+        "validate-atlas",
+        help="atlas/patterns.json・atlas/challenges.json・samples/sessions.json の契約検証",
+    )
     p_val.add_argument("--atlas", default=str(DEFAULT_ATLAS_PATH), help="patterns.json のパス")
+    p_val.add_argument("--challenges", default=None, help="challenges.json のパス")
     p_val.add_argument("--samples", default=str(DEFAULT_SAMPLES_PATH), help="sessions.json のパス")
     p_val.add_argument("--format", choices=("text", "json"), default="text", help="出力形式")
 
@@ -2032,6 +2061,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_sab.add_argument("--out", default=None, help="出力 JSON ファイルパス")
     p_sab.add_argument("--push", default=None, help="送信先ローカル Workbench URL (localhost限定)")
     p_sab.add_argument("--atlas", default=str(DEFAULT_ATLAS_PATH), help="patterns.json のパス")
+    p_sab.add_argument("--challenges", default=str(DEFAULT_CHALLENGES_PATH), help="challenges.json のパス")
 
     # export-rules
     p_exp = sub.add_parser("export-rules", help="学習統計から REVIEW.md と Linter 設定スニペットを出力")
@@ -2078,13 +2108,24 @@ def _cmd_sync_global(args: argparse.Namespace) -> int:
 def _cmd_validate_atlas(args: argparse.Namespace) -> int:
     atlas_path = Path(args.atlas).expanduser().resolve()
     samples_path = Path(args.samples).expanduser().resolve()
-    errors = validate_atlas_and_samples(atlas_path=atlas_path, samples_path=samples_path)
+    challenges_path = (
+        Path(args.challenges).expanduser().resolve()
+        if args.challenges
+        else None
+    )
+    errors = validate_atlas_and_samples(
+        atlas_path=atlas_path,
+        samples_path=samples_path,
+        challenges_path=challenges_path,
+    )
+    effective_challenges = challenges_path or (atlas_path.parent / "challenges.json")
     if args.format == "json":
         print(
             json.dumps(
                 {
                     "valid": len(errors) == 0,
                     "atlasPath": str(atlas_path),
+                    "challengesPath": str(effective_challenges),
                     "samplesPath": str(samples_path),
                     "errorCount": len(errors),
                     "errors": errors,
@@ -2100,7 +2141,7 @@ def _cmd_validate_atlas(args: argparse.Namespace) -> int:
                 print(f"  - {err}", file=sys.stderr)
         else:
             print(
-                f"[OK] Pattern Atlas ({atlas_path.name}) と Sample Sessions ({samples_path.name}) の全契約検証に合格しました。"
+                f"[OK] Pattern Atlas ({atlas_path.name})・Sabotage Challenges ({effective_challenges.name})・Sample Sessions ({samples_path.name}) の全契約検証に合格しました。"
             )
     return 0 if not errors else 1
 
@@ -2148,7 +2189,6 @@ def _cmd_brief(args: argparse.Namespace) -> int:
 
 
 def _cmd_bundle(args: argparse.Namespace) -> int:
-    # Validate push URL eagerly before doing expensive work
     push_url = validate_local_workbench_url(args.push) if args.push else None
 
     if args.diff_file:
@@ -2189,9 +2229,9 @@ def _cmd_bundle(args: argparse.Namespace) -> int:
 
 
 def _cmd_sabotage(args: argparse.Namespace) -> int:
-    # Validate push URL eagerly
     push_url = validate_local_workbench_url(args.push) if args.push else None
     patterns = load_atlas(Path(args.atlas).expanduser().resolve())
+    challenges_path = Path(args.challenges).expanduser().resolve()
     mastery_map = load_mastery_map(
         mastery_json=args.mastery_json,
         workbench_url=args.workbench_url,
@@ -2200,6 +2240,7 @@ def _cmd_sabotage(args: argparse.Namespace) -> int:
         pattern_id=args.pattern.strip(),
         patterns=patterns,
         mastery_map=mastery_map,
+        challenges_path=challenges_path,
     )
 
     serialized = json.dumps(bundle, ensure_ascii=False, indent=2)

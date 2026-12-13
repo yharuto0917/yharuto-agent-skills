@@ -31,7 +31,7 @@ export function WorkbenchShell({ children }: WorkbenchShellProps): JSX.Element {
                 学習ワークベンチ
               </Link>
               <Link href="/atlas" className="wb-nav-link">
-                アンチパターン図鑑 (20)
+                アンチパターン図鑑
               </Link>
               <Link href="/mastery" className="wb-nav-link">
                 習熟度・ルール還元

@@ -1,4 +1,4 @@
-"""Behavioral tests for mode_gate.py, SSRF/git security, bundle, and sabotage CLI."""
+"""Behavioral tests for mode_gate.py, SSRF/git security, bundle, and 100-challenge sabotage CLI."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ import unittest
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 ATLAS_PATH = SKILL_ROOT / "atlas" / "patterns.json"
+CHALLENGES_PATH = SKILL_ROOT / "atlas" / "challenges.json"
 COACH_SCRIPT = SCRIPTS_DIR / "coach.py"
 
 if str(SCRIPTS_DIR) not in sys.path:
@@ -22,13 +23,16 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from coach import (  # noqa: E402
     EXPECTED_PATTERN_LEVEL_LENS,
-    SABOTAGE_SPECS,
+    SPOILER_TOKENS,
     SecurityValidationError,
+    _pick_distractor_patterns,
     build_sabotage_bundle,
     build_session_bundle,
     fetch_mastery_from_workbench,
     load_atlas,
+    load_challenges,
     push_session_to_workbench,
+    validate_atlas_and_samples,
     validate_git_range,
     validate_local_workbench_url,
 )
@@ -112,7 +116,6 @@ class TestModeGate(unittest.TestCase):
         self.assertEqual(select_mode("L1-02", mastery, now=now), "guided")
         self.assertEqual(select_mode("L1-01", mastery, now=now), "dojo")
 
-        # Multi-pattern bundles always pick the most protective mode
         self.assertEqual(select_bundle_mode(["L1-01", "L3-01"], mastery, now=now), "learn")
         self.assertEqual(select_bundle_mode(["L1-01", "L1-03"], mastery, now=now), "guided")
         self.assertEqual(select_bundle_mode(["L1-01"], mastery, now=now), "dojo")
@@ -135,28 +138,24 @@ class TestModeGate(unittest.TestCase):
         t0 = datetime(2026, 12, 12, 12, 0, tzinfo=timezone.utc)
         rec = default_mastery_record("L1-01", now=t0)
 
-        # Learn -> Guided 1 -> Guided 2
         rec = compute_next_mastery(rec, mode="learn", passed=True, now=t0)
         self.assertEqual((rec.stage, rec.learn_completed, rec.guided_clears), ("learned", 1, 0))
 
         rec = compute_next_mastery(rec, mode="guided", passed=True, hints_used=1, now=t0)
         self.assertEqual((rec.stage, rec.guided_clears, rec.total_hints_used), ("guided_1", 1, 1))
 
-        # Dojo before 2nd guided clear MUST fail
         with self.assertRaises(ModeGateError):
             compute_next_mastery(rec, mode="dojo", passed=True, now=t0)
 
         rec = compute_next_mastery(rec, mode="guided", passed=True, hints_used=0, now=t0)
         self.assertEqual((rec.stage, rec.guided_clears, rec.interval_days), ("guided_2", 2, 1))
 
-        # Dojo hits: 1 -> 3 -> 7 -> 14 -> 30 -> 30
         expected_intervals = [3, 7, 14, 30, 30]
         for expected_days in expected_intervals:
             rec = compute_next_mastery(rec, mode="dojo", passed=True, now=t0)
             self.assertEqual(rec.stage, "mastered")
             self.assertEqual(rec.interval_days, expected_days)
 
-        # Dojo miss resets interval to 1 day and increments dojo_misses
         rec = compute_next_mastery(rec, mode="dojo", passed=False, now=t0)
         self.assertEqual(rec.stage, "guided_2")
         self.assertEqual(rec.interval_days, 1)
@@ -261,7 +260,6 @@ class TestSabotageAndBundleCLI(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            # 1. guidedClears == 1 -> MUST exit code 2 and NOT create --out
             proc_blocked = subprocess.run(
                 [
                     sys.executable,
@@ -281,16 +279,14 @@ class TestSabotageAndBundleCLI(unittest.TestCase):
             self.assertEqual(proc_blocked.returncode, 2, msg=proc_blocked.stderr)
             self.assertFalse(blocked_out.exists())
 
-            # 2. unseen (no mastery file) -> MUST also exit code 2
             proc_unseen = subprocess.run(
-                [sys.executable, str(COACH_SCRIPT), "sabotage", "--pattern", "L3-03"],
+                [sys.executable, str(COACH_SCRIPT), "sabotage", "--pattern", "L3-31"],
                 capture_output=True,
                 text=True,
                 check=False,
             )
             self.assertEqual(proc_unseen.returncode, 2)
 
-            # 3. guidedClears == 2 -> MUST exit code 0 and emit valid Dojo SessionBundle
             proc_ok = subprocess.run(
                 [
                     sys.executable,
@@ -315,9 +311,12 @@ class TestSabotageAndBundleCLI(unittest.TestCase):
             self.assertEqual(bundle["candidatePatternIds"], [])
             self.assertEqual(len(bundle["guidedHints"]), 3)
 
-    def test_all_20_sabotage_templates_have_consistent_diff_line_numbers(self) -> None:
+    def test_all_100_sabotage_challenges_have_consistent_diff_lines_and_distinct_worked_examples(self) -> None:
         patterns = load_atlas(ATLAS_PATH)
-        self.assertEqual(set(SABOTAGE_SPECS), set(EXPECTED_PATTERN_LEVEL_LENS))
+        challenges = load_challenges(CHALLENGES_PATH)
+        patterns_by_id = {p["id"]: p for p in patterns}
+        self.assertEqual(set(challenges), set(EXPECTED_PATTERN_LEVEL_LENS))
+
         eligible_map = {
             pid: _make_record(pid, stage="guided_2", learn_completed=1, guided_clears=2)
             for pid in EXPECTED_PATTERN_LEVEL_LENS
@@ -328,11 +327,20 @@ class TestSabotageAndBundleCLI(unittest.TestCase):
                 pattern_id=pid,
                 patterns=patterns,
                 mastery_map=eligible_map,
+                challenges=challenges,
             )
             generated_all.append(bundle)
             self.assertEqual(bundle["mode"], "dojo")
-            self.assertTrue(bundle["dataflowMermaid"].startswith("flowchart LR"))
+            self.assertTrue(
+                bundle["dataflowMermaid"].startswith(("flowchart LR", "flowchart TD")),
+                f"{pid} invalid dataflowMermaid",
+            )
             critical_file = next(f for f in bundle["files"] if f["importance"] == "critical")
+            self.assertNotEqual(
+                critical_file["path"],
+                patterns_by_id[pid]["workedExample"]["file"],
+                f"{pid} Sabotage file collides with workedExample.file",
+            )
             parsed = parse_unified_diff(critical_file["diff"])[0]
             new_lines = parsed.new_line_numbers
             gt = bundle["groundTruth"][0]
@@ -341,13 +349,27 @@ class TestSabotageAndBundleCLI(unittest.TestCase):
             for ann in bundle["learnAnnotations"]:
                 self.assertIn(ann["line"], new_lines, f"{pid} annotation line out of diff range")
 
-        from coach import validate_atlas_and_samples
-
         with tempfile.TemporaryDirectory() as tmp:
             sabotage_samples = Path(tmp) / "sabotage_all.json"
             sabotage_samples.write_text(json.dumps(generated_all, ensure_ascii=False), encoding="utf-8")
-            errors = validate_atlas_and_samples(atlas_path=ATLAS_PATH, samples_path=sabotage_samples)
+            errors = validate_atlas_and_samples(
+                atlas_path=ATLAS_PATH,
+                challenges_path=CHALLENGES_PATH,
+                samples_path=sabotage_samples,
+            )
             self.assertEqual(errors, [], msg="\n".join(errors))
+
+    def test_guided_distractors_prioritize_same_cluster_and_rotate_deterministically(self) -> None:
+        patterns = load_atlas(ATLAS_PATH)
+        by_id = {str(p["id"]): p for p in patterns}
+
+        cands_a = _pick_distractor_patterns(["L3-04"], by_id, target_total=3, seed_text="search-a")
+        cands_b = _pick_distractor_patterns(["L3-04"], by_id, target_total=3, seed_text="search-a")
+        self.assertEqual(cands_a, cands_b)
+        self.assertEqual(len(cands_a), 3)
+        target_cluster = by_id["L3-04"]["cluster"]
+        for pid in cands_a[1:]:
+            self.assertEqual(by_id[pid]["cluster"], target_cluster)
 
     def test_bundle_never_emits_dojo_for_unseen_patterns_and_works_with_real_git_repo(self) -> None:
         patterns = load_atlas(ATLAS_PATH)
@@ -364,7 +386,6 @@ class TestSabotageAndBundleCLI(unittest.TestCase):
             subprocess.run(["git", "add", "."], cwd=repo, check=True)
             subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
 
-            # Introduce path traversal + empty catch in local working tree
             target.write_text(
                 "import path from 'node:path';\n"
                 "export function readDiff(filePath: string) {\n"
@@ -392,12 +413,10 @@ class TestSabotageAndBundleCLI(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, msg=proc.stderr)
             bundle = json.loads(proc.stdout)
-            # All patterns unseen -> MUST be "learn", never "dojo"
             self.assertEqual(bundle["mode"], "learn")
             self.assertIn("L3-03", bundle["primaryPatternIds"])
             self.assertIn("L1-01", bundle["primaryPatternIds"])
 
-            # Even with direct build_session_bundle on empty diff, never crashes and stays "learn"
             empty_bundle = build_session_bundle(
                 diff_text="",
                 feature_title="空差分チェック",
@@ -407,18 +426,15 @@ class TestSabotageAndBundleCLI(unittest.TestCase):
             self.assertEqual(empty_bundle["mode"], "learn")
             self.assertEqual(empty_bundle["files"], [])
 
-            # Validate the real git-diff bundle passes strict SessionBundle contract validation
-            from coach import validate_atlas_and_samples
-
             bundle_samples_path = Path(tmp) / "generated_sessions.json"
             bundle_samples_path.write_text(json.dumps([bundle], ensure_ascii=False), encoding="utf-8")
             contract_errors = validate_atlas_and_samples(
                 atlas_path=ATLAS_PATH,
+                challenges_path=CHALLENGES_PATH,
                 samples_path=bundle_samples_path,
             )
             self.assertEqual(contract_errors, [], msg="\n".join(contract_errors))
 
-            # Also verify --range works safely on committed changes
             subprocess.run(["git", "add", "."], cwd=repo, check=True)
             subprocess.run(["git", "commit", "-m", "add loader"], cwd=repo, check=True, capture_output=True)
             proc_range = subprocess.run(
@@ -444,6 +460,7 @@ class TestSabotageAndBundleCLI(unittest.TestCase):
 
     def test_sabotage_and_non_learn_bundles_never_leak_spoilers_before_lock(self) -> None:
         patterns = load_atlas(ATLAS_PATH)
+        challenges = load_challenges(CHALLENGES_PATH)
         eligible_map = {
             pid: _make_record(
                 pid,
@@ -455,37 +472,13 @@ class TestSabotageAndBundleCLI(unittest.TestCase):
             )
             for pid in EXPECTED_PATTERN_LEVEL_LENS
         }
-        spoiler_tokens = (
-            "握りつぶし",
-            "言い換えコメント",
-            "手動パーサー",
-            "横流しラッパー",
-            ".filter(boolean)",
-            "o(n^2)",
-            "ロジック漏出",
-            "二重管理",
-            "循環",
-            "浸食",
-            "idor",
-            "認可漏れ",
-            "ssrf",
-            "パストラバーサル",
-            "インジェクション",
-            "toctou",
-            "競合状態",
-            "スタックトレース",
-            "トートロジー",
-            "形骸化",
-            "強制型キャスト",
-            "乖離",
-        )
 
-        # 1. All 20 sabotage bundles must use opaque IDs and neutral pre-lock metadata
         for pid in sorted(EXPECTED_PATTERN_LEVEL_LENS):
             bundle = build_sabotage_bundle(
                 pattern_id=pid,
                 patterns=patterns,
                 mastery_map=eligible_map,
+                challenges=challenges,
             )
             self.assertRegex(bundle["id"], r"^sess-dojo-\d{14}-[0-9a-f]{8}$")
             pre_lock_text = "\n".join(
@@ -503,14 +496,13 @@ class TestSabotageAndBundleCLI(unittest.TestCase):
                 pre_lock_text,
                 f"Sabotage bundle {pid} が事前表示フィールドへパターンIDを漏洩しています",
             )
-            for token in spoiler_tokens:
+            for token in SPOILER_TOKENS:
                 self.assertNotIn(
                     token,
                     pre_lock_text,
                     f"Sabotage bundle {pid} にネタバレ語句 {token!r} が含まれています",
                 )
 
-        # 2. build_session_bundle must hide primaryPatternIds from summary & checks in guided/dojo
         smelly_diff = "\n".join(
             [
                 "diff --git a/workbench/routes/api/read.ts b/workbench/routes/api/read.ts",
@@ -548,7 +540,6 @@ class TestSabotageAndBundleCLI(unittest.TestCase):
                     f"{expected_mode} バンドルの事前表示に {pid} が漏洩しています: {visible_summary}",
                 )
 
-        # Learn mode intentionally displays detected pattern IDs for guided onboarding
         learn_bundle = build_session_bundle(
             diff_text=smelly_diff,
             feature_title="パッチ取得APIの更新",
@@ -633,7 +624,6 @@ class TestSabotageAndBundleCLI(unittest.TestCase):
             self.assertEqual(len(received_posts), 1)
             self.assertEqual(received_posts[0]["mode"], "dojo")
 
-            # Verify 302 redirect to external/metadata host is strictly blocked
             with self.assertRaises(SecurityValidationError):
                 fetch_mastery_from_workbench(f"{base_url}/redirect")
         finally:

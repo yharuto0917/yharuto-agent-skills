@@ -15,8 +15,10 @@ import { IconAlert, IconCheck, IconCopy, IconLock } from "./_components/Icons";
 import {
   LENS_LABELS,
   STAGE_LABELS,
+  TIER_LABELS,
   formatIsoDateJa,
   getStageBadgeClass,
+  matchesPatternQuery,
   parseApiError,
   useCopyFeedback,
 } from "./_components/types";
@@ -70,6 +72,16 @@ export default function MasteryPage(props: Props): JSX.Element {
   const [resettingMode, setResettingMode] = useState<"demo" | "zero" | null>(
     null,
   );
+  const [matrixSearch, setMatrixSearch] = useState<string>("");
+  const [matrixStageFilter, setMatrixStageFilter] = useState<
+    "all" | "unseen" | "learning" | "dojo_ready" | "mastered"
+  >("all");
+  const [openLenses, setOpenLenses] = useState<Record<PatternLens, boolean>>({
+    slop: true,
+    architecture: true,
+    security: true,
+    testing: true,
+  });
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [noticeBanner, setNoticeBanner] = useState<string | null>(null);
 
@@ -107,6 +119,16 @@ export default function MasteryPage(props: Props): JSX.Element {
     }
     return grouped;
   }, [patterns, dashboard.mastery]);
+
+  const dueDojoItems = useMemo(
+    () => dashboard.dueDojoQueue.filter((item) => item.isDue),
+    [dashboard.dueDojoQueue],
+  );
+
+  const waitingDojoItems = useMemo(
+    () => dashboard.dueDojoQueue.filter((item) => !item.isDue),
+    [dashboard.dueDojoQueue],
+  );
 
   const lockedPatterns = useMemo(() => {
     const masteryMap = new Map(
@@ -231,7 +253,7 @@ export default function MasteryPage(props: Props): JSX.Element {
       setNoticeBanner(
         mode === "demo"
           ? "デモ初期状態（L1-01 / L1-04 が Dojo 解禁・復習待ち）に復元しました。"
-          : "全20パターンを未学習 (unseen) に初期化しました。",
+          : `全${String(patternsJson.data.patterns.length)}パターンを未学習 (unseen) に初期化しました。`,
       );
     } catch (err: unknown) {
       if (err instanceof DOMException && err.name === "AbortError") {
@@ -262,7 +284,7 @@ export default function MasteryPage(props: Props): JSX.Element {
         <div>
           <h1 className="wb-session-title">習熟度・ルール還元ダッシュボード</h1>
           <p className="wb-session-summary">
-            4観点 × 20パターンの定着状況、Dojo 間隔反復キュー、およびミス履歴に基づく{" "}
+            4観点 × {patterns.length}パターンの定着状況、Dojo 間隔反復キュー、およびミス履歴に基づく{" "}
             <code>REVIEW.md</code>・静的解析ルール出力を管理します。
           </p>
         </div>
@@ -286,7 +308,7 @@ export default function MasteryPage(props: Props): JSX.Element {
           >
             {resettingMode === "zero"
               ? "初期化中..."
-              : "全20パターンを未学習に初期化 (zero)"}
+              : `全${String(patterns.length)}パターンを未学習に初期化 (zero)`}
           </button>
         </div>
       </section>
@@ -348,9 +370,14 @@ export default function MasteryPage(props: Props): JSX.Element {
             <h2 className="wb-pane-title">
               間隔反復 Dojo キュー (Guided 2回クリアで解禁)
             </h2>
-            <span className="wb-badge wb-badge-dojo">
-              解禁 {dashboard.dueDojoQueue.length} 件
-            </span>
+            <div className="wb-row-wrap">
+              <span className="wb-badge wb-badge-dojo">
+                要復習 {dueDojoItems.length} 件
+              </span>
+              <span className="wb-badge wb-badge-mono">
+                解禁計 {dashboard.dueDojoQueue.length} 件
+              </span>
+            </div>
           </div>
 
           <div className="wb-pane-body wb-stack-md">
@@ -361,77 +388,139 @@ export default function MasteryPage(props: Props): JSX.Element {
                 </span>
               </div>
             ) : (
-              <div className="wb-stack-sm">
-                {dashboard.dueDojoQueue.map((item) => (
-                  <div key={item.patternId} className="wb-trace-item">
-                    <div className="wb-row-between">
-                      <div className="wb-stack-sm">
-                        <div className="wb-row-wrap">
-                          <span className="wb-badge wb-badge-mono">
-                            {item.patternId}
-                          </span>
-                          <span className={getStageBadgeClass(item.stage)}>
-                            {STAGE_LABELS[item.stage]}
-                          </span>
-                          <span
-                            className={
-                              item.isDue
-                                ? "wb-badge wb-badge-dojo"
-                                : "wb-badge wb-badge-neutral"
-                            }
-                          >
-                            {item.isDue ? "要復習 (Due)" : "待機中"}
-                          </span>
-                        </div>
-                        <strong style={{ fontSize: "0.9rem" }}>
-                          {item.title}
-                        </strong>
-                        <span className="wb-muted">
-                          {LENS_LABELS[item.lens]} · 間隔 {item.intervalDays}日 ·
-                          次回: {formatIsoDateJa(item.nextReviewAt)}
-                        </span>
-                      </div>
-
-                      <button
-                        type="button"
-                        className="wb-btn wb-btn-dojo wb-btn-sm"
-                        disabled={generatingId !== null}
-                        onClick={() => void handleGenerateDojo(item.patternId)}
-                      >
-                        {generatingId === item.patternId
-                          ? "生成中..."
-                          : "Sabotage Dojo を生成して挑む"}
-                      </button>
-                    </div>
+              <div className="wb-stack-md">
+                {dueDojoItems.length === 0 ? (
+                  <div className="wb-banner wb-banner-good">
+                    <span className="wb-row-wrap">
+                      <IconCheck />
+                      <span>
+                        現在期限が到来している要復習 (Due) パターンはすべて完了しています。
+                      </span>
+                    </span>
                   </div>
-                ))}
+                ) : (
+                  <div className="wb-stack-sm wb-due-scroll">
+                    {dueDojoItems.map((item) => (
+                      <div key={item.patternId} className="wb-trace-item">
+                        <div className="wb-row-between">
+                          <div className="wb-stack-sm">
+                            <div className="wb-row-wrap">
+                              <span className="wb-badge wb-badge-mono">
+                                {item.patternId}
+                              </span>
+                              <span className={getStageBadgeClass(item.stage)}>
+                                {STAGE_LABELS[item.stage]}
+                              </span>
+                              <span className="wb-badge wb-badge-dojo">
+                                要復習 (Due)
+                              </span>
+                            </div>
+                            <strong style={{ fontSize: "0.9rem" }}>
+                              {item.title}
+                            </strong>
+                            <span className="wb-muted">
+                              {LENS_LABELS[item.lens]} · 間隔 {item.intervalDays}日 ·
+                              次回: {formatIsoDateJa(item.nextReviewAt)}
+                            </span>
+                          </div>
+
+                          <button
+                            type="button"
+                            className="wb-btn wb-btn-dojo wb-btn-sm"
+                            disabled={generatingId !== null}
+                            onClick={() => void handleGenerateDojo(item.patternId)}
+                          >
+                            {generatingId === item.patternId
+                              ? "生成中..."
+                              : "Sabotage Dojo を生成して挑む"}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {waitingDojoItems.length > 0 && (
+                  <details className="wb-accordion">
+                    <summary className="wb-accordion-summary">
+                      <span>待機中 (Not Due) の解禁済みパターン</span>
+                      <span className="wb-badge wb-badge-neutral wb-badge-mono">
+                        {waitingDojoItems.length}件
+                      </span>
+                    </summary>
+                    <div className="wb-accordion-body wb-stack-sm wb-due-scroll">
+                      {waitingDojoItems.map((item) => (
+                        <div key={item.patternId} className="wb-trace-item">
+                          <div className="wb-row-between">
+                            <div className="wb-stack-sm">
+                              <div className="wb-row-wrap">
+                                <span className="wb-badge wb-badge-mono">
+                                  {item.patternId}
+                                </span>
+                                <span className={getStageBadgeClass(item.stage)}>
+                                  {STAGE_LABELS[item.stage]}
+                                </span>
+                                <span className="wb-badge wb-badge-neutral">
+                                  待機中 (Not Due)
+                                </span>
+                              </div>
+                              <strong style={{ fontSize: "0.9rem" }}>
+                                {item.title}
+                              </strong>
+                              <span className="wb-muted">
+                                {LENS_LABELS[item.lens]} · 間隔 {item.intervalDays}日 ·
+                                次回: {formatIsoDateJa(item.nextReviewAt)}
+                              </span>
+                            </div>
+
+                            <button
+                              type="button"
+                              className="wb-btn wb-btn-sm"
+                              disabled={generatingId !== null}
+                              onClick={() =>
+                                void handleGenerateDojo(item.patternId)
+                              }
+                            >
+                              {generatingId === item.patternId
+                                ? "生成中..."
+                                : "前倒しで Dojo 演習"}
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </details>
+                )}
               </div>
             )}
 
-            <div className="wb-section-block">
-              <h3 className="wb-section-heading">
+            <details
+              className="wb-accordion"
+              open={lockedPatterns.length <= 20}
+            >
+              <summary className="wb-accordion-summary">
                 <span className="wb-row-wrap">
                   <IconLock />
                   <span>未解禁パターン ({lockedPatterns.length}件)</span>
                 </span>
                 <span className="wb-muted">鉄則: Guided 2回クリアで解禁</span>
-              </h3>
-              <div className="wb-row-wrap">
-                {lockedPatterns.map((p) => (
-                  <Link
-                    key={p.id}
-                    href={`/atlas?pattern=${encodeURIComponent(p.id)}`}
-                    className="wb-badge"
-                    title={`${p.title} (Guided ${p.mastery.guidedClears}/2)`}
-                  >
-                    <span className="wb-mono">{p.id}</span>
-                    <span>
-                      ({p.mastery.guidedClears}/2)
-                    </span>
-                  </Link>
-                ))}
+              </summary>
+              <div className="wb-accordion-body">
+                <div className="wb-row-wrap wb-locked-scroll">
+                  {lockedPatterns.map((p) => (
+                    <Link
+                      key={p.id}
+                      href={`/atlas?pattern=${encodeURIComponent(p.id)}`}
+                      className="wb-badge"
+                      title={`${p.title} (Guided ${String(p.mastery.guidedClears)}/2)`}
+                    >
+                      <span className="wb-mono">{p.id}</span>
+                      <span>({p.mastery.guidedClears}/2)</span>
+                    </Link>
+                  ))}
+                </div>
               </div>
-            </div>
+            </details>
           </div>
         </section>
 
@@ -535,20 +624,123 @@ export default function MasteryPage(props: Props): JSX.Element {
         </section>
       </div>
 
-      <section className="wb-pane" aria-label="4観点×20パターン習熟度マトリクス">
+      <section
+        className="wb-pane"
+        aria-label={`4観点×${String(patterns.length)}パターン習熟度マトリクス`}
+      >
         <div className="wb-pane-header">
-          <h2 className="wb-pane-title">
-            4観点 × {patterns.length}パターン 習熟度マトリクス
-          </h2>
-          <span className="wb-muted">
-            ヒント合計: {analytics.totalHintsUsed} 回 · Dojo ミス合計:{" "}
-            {analytics.totalDojoMisses} 回
-          </span>
+          <div>
+            <h2 className="wb-pane-title">
+              4観点 × {patterns.length}パターン 習熟度マトリクス
+            </h2>
+            <span className="wb-muted">
+              ヒント合計: {analytics.totalHintsUsed} 回 · Dojo ミス合計:{" "}
+              {analytics.totalDojoMisses} 回
+            </span>
+          </div>
+
+          <div className="wb-picker-row">
+            <select
+              className="wb-select wb-filter-select"
+              value={matrixStageFilter}
+              aria-label="マトリクス習得段階フィルタ"
+              onChange={(e) =>
+                setMatrixStageFilter(
+                  e.target.value as
+                    | "all"
+                    | "unseen"
+                    | "learning"
+                    | "dojo_ready"
+                    | "mastered",
+                )
+              }
+            >
+              <option value="all">全ステージ</option>
+              <option value="unseen">未学習 (unseen)</option>
+              <option value="learning">学習中 (Learn / Guided 1)</option>
+              <option value="dojo_ready">Dojo解禁 (Guided 2+)</option>
+              <option value="mastered">定着済 (Mastered)</option>
+            </select>
+
+            <input
+              type="search"
+              className="wb-input wb-filter-search"
+              value={matrixSearch}
+              placeholder="ID・パターン名で絞り込み..."
+              aria-label="習熟度マトリクス検索"
+              onChange={(e) => setMatrixSearch(e.target.value)}
+            />
+
+            <button
+              type="button"
+              className="wb-btn wb-btn-sm"
+              onClick={() =>
+                setOpenLenses({
+                  slop: true,
+                  architecture: true,
+                  security: true,
+                  testing: true,
+                })
+              }
+            >
+              すべて開く
+            </button>
+            <button
+              type="button"
+              className="wb-btn wb-btn-sm"
+              onClick={() =>
+                setOpenLenses({
+                  slop: false,
+                  architecture: false,
+                  security: false,
+                  testing: false,
+                })
+              }
+            >
+              すべて閉じる
+            </button>
+          </div>
         </div>
 
         <div className="wb-pane-body wb-stack-md">
           {LENS_ORDER.map((lensKey) => {
             const group = patternsByLens[lensKey];
+            const filteredGroup = group.filter((item) => {
+              if (matrixStageFilter === "unseen" && item.mastery.stage !== "unseen") {
+                return false;
+              }
+              if (
+                matrixStageFilter === "learning" &&
+                item.mastery.stage !== "learned" &&
+                item.mastery.stage !== "guided_1"
+              ) {
+                return false;
+              }
+              if (
+                matrixStageFilter === "dojo_ready" &&
+                item.mastery.guidedClears < 2
+              ) {
+                return false;
+              }
+              if (
+                matrixStageFilter === "mastered" &&
+                item.mastery.stage !== "mastered"
+              ) {
+                return false;
+              }
+              return matchesPatternQuery(item, matrixSearch);
+            });
+
+            const lensLearnedCount = group.filter(
+              (item) => item.mastery.stage !== "unseen" || item.mastery.learnCompleted > 0,
+            ).length;
+            const lensDojoCount = group.filter(
+              (item) => item.mastery.guidedClears >= 2,
+            ).length;
+            const lensMasteredCount = group.filter(
+              (item) => item.mastery.stage === "mastered",
+            ).length;
+
             const averageProgress =
               group.length === 0
                 ? 0
@@ -561,14 +753,38 @@ export default function MasteryPage(props: Props): JSX.Element {
                   );
 
             return (
-              <div key={lensKey} className="wb-section-block">
-                <div className="wb-row-between" style={{ marginBottom: "8px" }}>
-                  <strong style={{ fontSize: "0.94rem" }}>
-                    {LENS_LABELS[lensKey]} ({group.length}件)
-                  </strong>
+              <details
+                key={lensKey}
+                className="wb-accordion wb-matrix-accordion"
+                open={openLenses[lensKey]}
+                onToggle={(e) => {
+                  const isOpen = e.currentTarget.open;
+                  setOpenLenses((prev) =>
+                    prev[lensKey] === isOpen
+                      ? prev
+                      : { ...prev, [lensKey]: isOpen },
+                  );
+                }}
+              >
+                <summary className="wb-accordion-summary">
+                  <div className="wb-row-wrap">
+                    <strong style={{ fontSize: "0.94rem" }}>
+                      {LENS_LABELS[lensKey]} ({filteredGroup.length} / {group.length}件)
+                    </strong>
+                    <span className="wb-badge wb-badge-learn wb-badge-mono">
+                      Learn {lensLearnedCount}/{group.length}
+                    </span>
+                    <span className="wb-badge wb-badge-guided wb-badge-mono">
+                      Dojo解禁 {lensDojoCount}/{group.length}
+                    </span>
+                    <span className="wb-badge wb-badge-good wb-badge-mono">
+                      定着 {lensMasteredCount}/{group.length}
+                    </span>
+                  </div>
+
                   <div
                     className="wb-row-wrap"
-                    style={{ width: "min(280px, 100%)" }}
+                    style={{ width: "min(240px, 100%)" }}
                   >
                     <div className="wb-progress-track" style={{ flex: 1 }}>
                       <div
@@ -580,58 +796,85 @@ export default function MasteryPage(props: Props): JSX.Element {
                       {averageProgress}%
                     </span>
                   </div>
-                </div>
+                </summary>
 
-                <div style={{ overflowX: "auto" }}>
-                  <table className="wb-matrix-table">
-                    <thead>
-                      <tr>
-                        <th>ID</th>
-                        <th>パターン名</th>
-                        <th>ステージ</th>
-                        <th>Guided</th>
-                        <th>Dojo Hit / Miss</th>
-                        <th>ヒント</th>
-                        <th>次回 Dojo</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {group.map((item) => (
-                        <tr key={item.id}>
-                          <td className="wb-mono">
-                            <Link
-                              href={`/atlas?pattern=${encodeURIComponent(item.id)}`}
-                            >
-                              {item.id}
-                            </Link>
-                          </td>
-                          <td>{item.title}</td>
-                          <td>
-                            <span
-                              className={getStageBadgeClass(item.mastery.stage)}
-                            >
-                              {STAGE_LABELS[item.mastery.stage]}
-                            </span>
-                          </td>
-                          <td className="wb-mono">
-                            {item.mastery.guidedClears} 回
-                          </td>
-                          <td className="wb-mono">
-                            {item.mastery.dojoClears} /{" "}
-                            {item.mastery.dojoMisses}
-                          </td>
-                          <td className="wb-mono">
-                            {item.mastery.totalHintsUsed} 回
-                          </td>
-                          <td className="wb-mono">
-                            {formatIsoDateJa(item.mastery.nextReviewAt)}
-                          </td>
+                <div className="wb-accordion-body" style={{ overflowX: "auto" }}>
+                  {filteredGroup.length === 0 ? (
+                    <p className="wb-muted" style={{ margin: 0 }}>
+                      絞り込み条件に一致するパターンがありません。
+                    </p>
+                  ) : (
+                    <table className="wb-matrix-table">
+                      <thead>
+                        <tr>
+                          <th>ID</th>
+                          <th>パターン名</th>
+                          <th>ステージ</th>
+                          <th>Guided</th>
+                          <th>Dojo Hit / Miss</th>
+                          <th>ヒント</th>
+                          <th>次回 Dojo</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody>
+                        {filteredGroup.map((item) => (
+                          <tr key={item.id}>
+                            <td className="wb-mono">
+                              <span className="wb-row-wrap">
+                                <Link
+                                  href={`/atlas?pattern=${encodeURIComponent(item.id)}`}
+                                >
+                                  {item.id}
+                                </Link>
+                                {item.cluster !== undefined && (
+                                  <span className="wb-badge wb-badge-mono wb-badge-neutral">
+                                    {item.cluster}
+                                  </span>
+                                )}
+                              </span>
+                            </td>
+                            <td>
+                              <span>{item.title}</span>
+                              {item.tier !== undefined && (
+                                <span
+                                  className={
+                                    item.tier === "core"
+                                      ? "wb-badge wb-badge-learn"
+                                      : "wb-badge wb-badge-neutral"
+                                  }
+                                  style={{ marginLeft: "6px" }}
+                                >
+                                  {TIER_LABELS[item.tier]}
+                                </span>
+                              )}
+                            </td>
+                            <td>
+                              <span
+                                className={getStageBadgeClass(item.mastery.stage)}
+                              >
+                                {STAGE_LABELS[item.mastery.stage]}
+                              </span>
+                            </td>
+                            <td className="wb-mono">
+                              {item.mastery.guidedClears} 回
+                            </td>
+                            <td className="wb-mono">
+                              {item.mastery.dojoClears} /{" "}
+                              {item.mastery.dojoMisses}
+                            </td>
+                            <td className="wb-mono">
+                              {item.mastery.totalHintsUsed} 回
+                            </td>
+                            <td className="wb-mono">
+                              {formatIsoDateJa(item.mastery.nextReviewAt)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
                 </div>
-              </div>
+              </details>
             );
           })}
         </div>

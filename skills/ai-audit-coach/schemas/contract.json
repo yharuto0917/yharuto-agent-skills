@@ -2,11 +2,14 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://local.ai-audit-coach.internal/schemas/contract.json",
   "title": "AI Audit Coach Shared Data Contract",
-  "description": "Formal JSON Schema (Draft 2020-12) defining PatternCard, SessionBundle, MasteryRecord, and API view contracts shared across the Pattern Atlas, Python CLI, and Void TS Audit Workbench.",
+  "description": "Formal JSON Schema (Draft 2020-12) defining PatternCard (100-pattern taxonomy), SabotageChallenge, SessionBundle, MasteryRecord, and API view contracts shared across the Pattern Atlas, Python CLI, and Void TS Audit Workbench.",
   "type": "object",
   "properties": {
     "patterns": {
       "$ref": "#/$defs/PatternAtlas"
+    },
+    "challenges": {
+      "$ref": "#/$defs/ChallengeList"
     },
     "sessions": {
       "$ref": "#/$defs/SessionBundleList"
@@ -21,18 +24,116 @@
   "$defs": {
     "PatternId": {
       "type": "string",
-      "pattern": "^L[1-4]-0[1-6]$",
-      "description": "Canonical pattern identifier (L1-01..L1-05, L2-01..L2-05, L3-01..L3-06, L4-01..L4-04)."
+      "pattern": "^L[1-4]-(?:0[1-9]|[1-9][0-9])$",
+      "description": "Canonical pattern identifier (L1-01..L1-20, L2-01..L2-28, L3-01..L3-32, L4-01..L4-20)."
     },
     "AuditLens": {
       "type": "string",
       "enum": ["slop", "architecture", "security", "testing"],
       "description": "The 4 audit lenses mapped 1-to-1 with Levels 1 through 4."
     },
+    "PatternCluster": {
+      "type": "string",
+      "enum": [
+        "1A",
+        "1B",
+        "1C",
+        "2A",
+        "2B",
+        "2C",
+        "2D",
+        "3A",
+        "3B",
+        "3C",
+        "3D",
+        "3E",
+        "4A",
+        "4B",
+        "4C"
+      ],
+      "description": "The 13 sub-clusters nested under the 4 top-level lenses (note: 1A-1C, 2A-2D, 3A-3E, 4A-4C)."
+    },
+    "PatternTier": {
+      "type": "string",
+      "enum": ["core", "specialized"],
+      "description": "Curriculum tier: 40 mandatory core patterns vs 60 stack-gated specialized patterns."
+    },
+    "PatternTrack": {
+      "type": "string",
+      "enum": ["core", "frontend", "backend-db", "runtime", "supply-chain"],
+      "description": "Curriculum specialization track ('core' when tier is 'core')."
+    },
+    "ApplicableLayer": {
+      "type": "string",
+      "enum": ["api", "ui", "domain", "db", "test", "deps", "ci"],
+      "description": "Architectural or delivery layer where this pattern applies."
+    },
+    "DetectionStrategy": {
+      "type": "string",
+      "enum": ["auto", "heuristic", "semantic"],
+      "description": "3-tier detection strategy separating deterministic syntax signals from heuristic and negative-space semantic checks."
+    },
+    "PatternEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["standards", "empirical", "internalGuidelines"],
+      "properties": {
+        "standards": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "empirical": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "internalGuidelines": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "PatternLinterRules": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "oxlint": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "eslint": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "ruff": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
     "SessionMode": {
       "type": "string",
       "enum": ["learn", "guided", "dojo"],
       "description": "Pedagogical training mode enforced by the Iron Rule mode gate."
+    },
+    "SessionStatus": {
+      "type": "string",
+      "enum": ["active", "completed"],
+      "description": "Lifecycle status of a workbench audit session."
     },
     "MasteryStage": {
       "type": "string",
@@ -85,13 +186,21 @@
         "id",
         "level",
         "lens",
+        "cluster",
+        "tier",
+        "track",
         "title",
         "summary",
         "why",
         "contrast",
         "signal",
         "primarySources",
-        "workedExample"
+        "workedExample",
+        "applicableLayers",
+        "keywords",
+        "detectionStrategy",
+        "evidence",
+        "linterRules"
       ],
       "properties": {
         "id": {
@@ -103,6 +212,15 @@
         },
         "lens": {
           "$ref": "#/$defs/AuditLens"
+        },
+        "cluster": {
+          "$ref": "#/$defs/PatternCluster"
+        },
+        "tier": {
+          "$ref": "#/$defs/PatternTier"
+        },
+        "track": {
+          "$ref": "#/$defs/PatternTrack"
         },
         "title": {
           "type": "string",
@@ -134,7 +252,18 @@
           "properties": {
             "language": {
               "type": "string",
-              "enum": ["typescript", "python"]
+              "enum": [
+                "typescript",
+                "tsx",
+                "python",
+                "go",
+                "rust",
+                "sql",
+                "json",
+                "yaml",
+                "bash",
+                "hcl"
+              ]
             },
             "badTitle": {
               "type": "string",
@@ -175,7 +304,7 @@
         },
         "primarySources": {
           "type": "array",
-          "minItems": 1,
+          "minItems": 2,
           "items": {
             "$ref": "#/$defs/PrimarySource"
           }
@@ -205,15 +334,126 @@
               "minLength": 1
             }
           }
+        },
+        "applicableLayers": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/ApplicableLayer"
+          }
+        },
+        "keywords": {
+          "type": "array",
+          "minItems": 4,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "detectionStrategy": {
+          "$ref": "#/$defs/DetectionStrategy"
+        },
+        "evidence": {
+          "$ref": "#/$defs/PatternEvidence"
+        },
+        "linterRules": {
+          "$ref": "#/$defs/PatternLinterRules"
         }
       }
     },
     "PatternAtlas": {
       "type": "array",
-      "minItems": 20,
-      "maxItems": 20,
+      "minItems": 100,
+      "maxItems": 100,
       "items": {
         "$ref": "#/$defs/PatternCard"
+      }
+    },
+    "SabotageChallenge": {
+      "type": "object",
+      "description": "Dedicated unseen Dojo challenge specification using a distinct file and scenario from PatternCard.workedExample.",
+      "additionalProperties": false,
+      "required": [
+        "patternId",
+        "featureTitle",
+        "summary",
+        "file",
+        "triageReason",
+        "dataflowMermaid",
+        "diff",
+        "startLine",
+        "endLine",
+        "explanation",
+        "fixSuggestion",
+        "afterCode",
+        "hintL1",
+        "hintL2"
+      ],
+      "properties": {
+        "patternId": {
+          "$ref": "#/$defs/PatternId"
+        },
+        "featureTitle": {
+          "type": "string",
+          "minLength": 1
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1
+        },
+        "triageReason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "dataflowMermaid": {
+          "type": "string",
+          "pattern": "^flowchart (LR|TD)\\n"
+        },
+        "diff": {
+          "type": "string",
+          "minLength": 1
+        },
+        "startLine": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "endLine": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "explanation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "fixSuggestion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "afterCode": {
+          "type": "string",
+          "minLength": 1
+        },
+        "hintL1": {
+          "type": "string",
+          "minLength": 1
+        },
+        "hintL2": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "ChallengeList": {
+      "type": "array",
+      "minItems": 100,
+      "maxItems": 100,
+      "items": {
+        "$ref": "#/$defs/SabotageChallenge"
       }
     },
     "DeterministicCheck": {
@@ -242,11 +482,11 @@
       "properties": {
         "startLine": {
           "type": "integer",
-          "minimum": 1
+          "minimum": 0
         },
         "endLine": {
           "type": "integer",
-          "minimum": 1
+          "minimum": 0
         }
       }
     },
@@ -287,7 +527,7 @@
         },
         "line": {
           "type": "integer",
-          "minimum": 1
+          "minimum": 0
         },
         "phase": {
           "type": "string",
@@ -313,8 +553,7 @@
           "minLength": 1
         },
         "afterCode": {
-          "type": "string",
-          "minLength": 1
+          "type": "string"
         }
       }
     },
@@ -358,11 +597,11 @@
         },
         "startLine": {
           "type": "integer",
-          "minimum": 1
+          "minimum": 0
         },
         "endLine": {
           "type": "integer",
-          "minimum": 1
+          "minimum": 0
         },
         "explanation": {
           "type": "string",
@@ -527,9 +766,109 @@
         }
       }
     },
+    "AttemptFeedback": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "patternMatched",
+        "fileMatched",
+        "lineMatched",
+        "summary",
+        "matchedPatternIds",
+        "expectedPatternIds",
+        "generatedFixPrompt"
+      ],
+      "properties": {
+        "patternMatched": {
+          "type": "boolean"
+        },
+        "fileMatched": {
+          "type": "boolean"
+        },
+        "lineMatched": {
+          "type": "boolean"
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1
+        },
+        "matchedPatternIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "expectedPatternIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "generatedFixPrompt": {
+          "type": "string"
+        }
+      }
+    },
+    "AttemptRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "sessionId",
+        "mode",
+        "selectedPatternId",
+        "selectedFile",
+        "selectedLine",
+        "fixPrompt",
+        "hintsUsed",
+        "isCorrect",
+        "feedback",
+        "createdAt"
+      ],
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mode": {
+          "$ref": "#/$defs/SessionMode"
+        },
+        "selectedPatternId": {
+          "type": ["string", "null"]
+        },
+        "selectedFile": {
+          "type": ["string", "null"]
+        },
+        "selectedLine": {
+          "type": ["integer", "null"]
+        },
+        "fixPrompt": {
+          "type": "string"
+        },
+        "hintsUsed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "isCorrect": {
+          "type": "integer",
+          "enum": [0, 1]
+        },
+        "feedback": {
+          "$ref": "#/$defs/AttemptFeedback"
+        },
+        "createdAt": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
     "PublicSessionDetail": {
       "type": "object",
-      "description": "Mode-filtered SessionBundle view returned by GET /api/sessions/[id]. Redacts groundTruth, fixPreview, learnAnnotations, unrevealed guidedHints, and primaryPatternIds (in uncompleted dojo) to prevent network answer leakage.",
+      "description": "Mode-filtered SessionBundle view returned by GET /api/sessions/[id]. Redacts groundTruth, fixPreview, learnAnnotations (emptied to []), unrevealed guidedHints, and primaryPatternIds (in active dojo) to prevent network answer leakage.",
       "additionalProperties": false,
       "required": [
         "id",
@@ -538,15 +877,20 @@
         "mode",
         "status",
         "unlockedHintLevel",
+        "totalHintLevels",
         "dataflowMermaid",
         "deterministicChecks",
         "files",
         "primaryPatternIds",
         "candidatePatternIds",
+        "eligibleDojoPatternIds",
         "learnAnnotations",
         "fixPreview",
         "guidedHints",
-        "groundTruth"
+        "groundTruth",
+        "createdAt",
+        "completedAt",
+        "latestAttempt"
       ],
       "properties": {
         "id": {
@@ -565,10 +909,14 @@
           "$ref": "#/$defs/SessionMode"
         },
         "status": {
-          "type": "string",
-          "enum": ["pending", "in_progress", "completed"]
+          "$ref": "#/$defs/SessionStatus"
         },
         "unlockedHintLevel": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "totalHintLevels": {
           "type": "integer",
           "minimum": 0,
           "maximum": 3
@@ -585,7 +933,6 @@
         },
         "files": {
           "type": "array",
-          "minItems": 1,
           "items": {
             "$ref": "#/$defs/SessionFile"
           }
@@ -602,8 +949,14 @@
             "$ref": "#/$defs/PatternId"
           }
         },
+        "eligibleDojoPatternIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PatternId"
+          }
+        },
         "learnAnnotations": {
-          "type": ["array", "null"],
+          "type": "array",
           "items": {
             "$ref": "#/$defs/LearnAnnotation"
           }
@@ -626,6 +979,19 @@
           "items": {
             "$ref": "#/$defs/GroundTruthFinding"
           }
+        },
+        "createdAt": {
+          "type": "string",
+          "minLength": 1
+        },
+        "completedAt": {
+          "type": ["string", "null"]
+        },
+        "latestAttempt": {
+          "oneOf": [
+            { "$ref": "#/$defs/AttemptRecord" },
+            { "type": "null" }
+          ]
         }
       }
     }

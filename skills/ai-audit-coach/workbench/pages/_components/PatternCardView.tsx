@@ -3,9 +3,13 @@ import type { PatternWithMastery } from "../../shared/types";
 import { IconCheck, IconCopy } from "./Icons";
 import { MermaidDiagram } from "./MermaidDiagram";
 import {
+  CLUSTER_LABELS,
+  DETECTION_LABELS,
   LENS_LABELS,
   LEVEL_LABELS,
   STAGE_LABELS,
+  TIER_LABELS,
+  TRACK_LABELS,
   getStageBadgeClass,
   parseUnifiedDiff,
   useCopyFeedback,
@@ -38,6 +42,13 @@ export function PatternCardView({
   const { copiedKey, copyError, copyText } = useCopyFeedback();
 
   const exampleRows = parseUnifiedDiff(pattern.workedExample.diff);
+  const standards = pattern.evidence?.standards ?? [];
+  const empirical = pattern.evidence?.empirical ?? [];
+  const internalGuidelines = pattern.evidence?.internalGuidelines ?? [];
+  const hasEvidence =
+    standards.length > 0 ||
+    empirical.length > 0 ||
+    internalGuidelines.length > 0;
 
   return (
     <div className="wb-pattern-stack">
@@ -46,7 +57,32 @@ export function PatternCardView({
         <div className="wb-pattern-meta">
           <span className="wb-badge wb-badge-mono">{pattern.id}</span>
           <span className="wb-badge">{LEVEL_LABELS[pattern.level]}</span>
-          <span className="wb-badge">{LENS_LABELS[pattern.lens]}</span>
+          {pattern.cluster !== undefined ? (
+            <span className="wb-badge wb-badge-mono">
+              {CLUSTER_LABELS[pattern.cluster]}
+            </span>
+          ) : (
+            <span className="wb-badge">{LENS_LABELS[pattern.lens]}</span>
+          )}
+          {pattern.tier !== undefined && (
+            <span
+              className={
+                pattern.tier === "core"
+                  ? "wb-badge wb-badge-learn"
+                  : "wb-badge wb-badge-neutral"
+              }
+            >
+              {TIER_LABELS[pattern.tier]}
+            </span>
+          )}
+          {pattern.track !== undefined && pattern.track !== "core" && (
+            <span className="wb-badge">{TRACK_LABELS[pattern.track]}</span>
+          )}
+          {pattern.detectionStrategy !== undefined && (
+            <span className="wb-badge wb-badge-neutral">
+              {DETECTION_LABELS[pattern.detectionStrategy]}
+            </span>
+          )}
           <span className={getStageBadgeClass(pattern.mastery.stage)}>
             {STAGE_LABELS[pattern.mastery.stage]}
           </span>
@@ -127,12 +163,30 @@ export function PatternCardView({
           </section>
 
           <section className="wb-section-block">
-            <h3 className="wb-section-heading">Signal: Diff 上の着眼点</h3>
+            <h3 className="wb-section-heading">
+              <span>Signal: Diff 上の着眼点</span>
+              {pattern.applicableLayers !== undefined &&
+                pattern.applicableLayers.length > 0 && (
+                  <span className="wb-row-wrap">
+                    {pattern.applicableLayers.map((layer) => (
+                      <span
+                        key={layer}
+                        className="wb-badge wb-badge-mono wb-badge-neutral"
+                      >
+                        {layer}
+                      </span>
+                    ))}
+                  </span>
+                )}
+            </h3>
             <div className="wb-signal-box">
               <p className="wb-signal-question">{pattern.signal.question}</p>
               <div className="wb-token-list">
-                {pattern.signal.diffTokens.map((token) => (
-                  <code key={token} className="wb-token-chip">
+                {pattern.signal.diffTokens.map((token, idx) => (
+                  <code
+                    key={`${token}-${String(idx)}`}
+                    className="wb-token-chip"
+                  >
                     {token}
                   </code>
                 ))}
@@ -140,11 +194,66 @@ export function PatternCardView({
             </div>
           </section>
 
+          {hasEvidence && (
+            <section className="wb-section-block">
+              <h3 className="wb-section-heading">
+                Evidence: 二重根拠アンカー（規範・実証・実運用基準）
+              </h3>
+              <div className="wb-evidence-grid">
+                {standards.length > 0 && (
+                  <div className="wb-evidence-row">
+                    <span className="wb-evidence-label">規範・標準</span>
+                    <div className="wb-row-wrap">
+                      {standards.map((item, idx) => (
+                        <span
+                          key={`std-${String(idx)}-${item}`}
+                          className="wb-badge wb-badge-dojo"
+                        >
+                          {item}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {empirical.length > 0 && (
+                  <div className="wb-evidence-row">
+                    <span className="wb-evidence-label">実証研究・調査</span>
+                    <div className="wb-row-wrap">
+                      {empirical.map((item, idx) => (
+                        <span
+                          key={`emp-${String(idx)}-${item}`}
+                          className="wb-badge wb-badge-learn"
+                        >
+                          {item}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {internalGuidelines.length > 0 && (
+                  <div className="wb-evidence-row">
+                    <span className="wb-evidence-label">実運用ガイドライン</span>
+                    <div className="wb-row-wrap">
+                      {internalGuidelines.map((item, idx) => (
+                        <span
+                          key={`guide-${String(idx)}-${item}`}
+                          className="wb-badge wb-badge-neutral"
+                        >
+                          {item}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
+
           <section className="wb-section-block">
             <h3 className="wb-section-heading">Primary Sources: 一次情報</h3>
             <ul className="wb-source-list">
-              {pattern.primarySources.map((source) => (
-                <li key={source.url}>
+              {pattern.primarySources.map((source, idx) => (
+                <li key={`${source.url}-${String(idx)}`}>
                   <a
                     href={source.url}
                     target="_blank"

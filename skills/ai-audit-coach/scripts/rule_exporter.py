@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import re
 from typing import Any, Literal, Mapping, Sequence
 
 try:
@@ -18,8 +19,10 @@ DEFAULT_FALLBACK_PATTERN_IDS: tuple[str, ...] = (
     "L3-03",
     "L3-04",
     "L1-01",
-    "L1-05",
+    "L1-06",
+    "L1-15",
     "L4-02",
+    "L4-03",
 )
 
 LENS_PRIORITY: Mapping[str, int] = {
@@ -29,30 +32,46 @@ LENS_PRIORITY: Mapping[str, int] = {
     "architecture": 3,
 }
 
-# Pattern-specific linter mappings
+# Sensible baseline defaults merged with card.get("linterRules", {})
 PATTERN_OXLINT_RULES: Mapping[str, Mapping[str, Any]] = {
     "L1-01": {
         "eslint/no-empty": "error",
-        "typescript/no-explicit-any": "error",
-        "typescript/ban-ts-comment": "error",
     },
     "L1-04": {
         "eslint/no-useless-return": "warn",
     },
     "L1-05": {
         "eslint/max-depth": ["warn", 3],
+    },
+    "L1-06": {
+        "typescript/no-explicit-any": "error",
+        "typescript/ban-ts-comment": "error",
+    },
+    "L1-08": {
+        "eslint/no-eval": "error",
+        "eslint/no-new-func": "error",
+        "eslint/no-implied-eval": "error",
+    },
+    "L1-16": {
         "unicorn/no-array-for-each": "warn",
     },
     "L2-05": {
         "eslint/preserve-caught-error": "error",
     },
+    "L2-09": {
+        "react/rules-of-hooks": "error",
+    },
+    "L2-10": {
+        "react/exhaustive-deps": "warn",
+    },
     "L3-04": {
         "eslint/no-eval": "error",
-        "eslint/no-implied-eval": "error",
-        "react/no-danger": "error",
     },
     "L3-06": {
         "eslint/no-console": "warn",
+    },
+    "L3-15": {
+        "react/no-danger": "error",
     },
     "L4-01": {
         "typescript/prefer-nullish-coalescing": "error",
@@ -61,18 +80,37 @@ PATTERN_OXLINT_RULES: Mapping[str, Mapping[str, Any]] = {
         "vitest/no-disabled-tests": "error",
         "vitest/expect-expect": "error",
     },
+    "L4-07": {
+        "typescript/no-explicit-any": "error",
+    },
+    "L4-15": {
+        "typescript/no-floating-promises": "error",
+    },
 }
 
 PATTERN_RUFF_SELECT: Mapping[str, tuple[str, ...]] = {
     "L1-01": ("E722", "BLE001", "S110"),
     "L1-05": ("C901", "SIM"),
+    "L1-06": ("PGH003",),
+    "L1-08": ("S307", "S102"),
+    "L1-20": ("B006", "B023"),
     "L2-05": ("B904",),
+    "L2-21": ("DTZ",),
+    "L2-25": ("ASYNC",),
     "L3-02": ("S310",),
     "L3-03": ("PTH",),
-    "L3-04": ("S602", "S603", "S608"),
+    "L3-04": ("S608",),
     "L3-06": ("S105", "S106"),
+    "L3-14": ("S602", "S603"),
+    "L3-16": ("S301", "S506"),
+    "L3-18": ("S105", "S106", "S107"),
+    "L3-21": ("S311", "S324"),
     "L4-03": ("PT",),
+    "L4-06": ("PT011",),
 }
+
+_ESLINT_RULE_NAME_RE = re.compile(r"^(?:@[a-z0-9_-]+/)?[a-z0-9_-]+(?:/[a-z0-9_-]+)?$")
+_RUFF_RULE_CODE_RE = re.compile(r"^([A-Z]{1,6}\d*)\b")
 
 
 @dataclass(frozen=True)
@@ -157,16 +195,18 @@ class RuleExportResult:
         return "\n".join(sections)
 
 
-def _select_prioritized_patterns(
+def _index_patterns_by_id(
     patterns: Sequence[Mapping[str, Any]],
+) -> dict[str, Mapping[str, Any]]:
+    return {str(p["id"]): p for p in patterns if isinstance(p.get("id"), str)}
+
+
+def _select_prioritized_patterns(
+    by_id: Mapping[str, Mapping[str, Any]],
     mastery_map: Mapping[str, MasteryRecord],
     *,
     max_items: int = 8,
 ) -> tuple[ExportSourceMode, str, list[PrioritizedPatternRule]]:
-    by_id: dict[str, Mapping[str, Any]] = {
-        str(p["id"]): p for p in patterns if isinstance(p.get("id"), str)
-    }
-
     personalized_candidates: list[PrioritizedPatternRule] = []
     for pid, card in by_id.items():
         rec = mastery_map.get(pid)
@@ -229,7 +269,6 @@ def _select_prioritized_patterns(
             )
         )
 
-    # If atlas has custom subset and none matched default IDs, take first up to max_items
     if not fallback_items:
         for pid, card in list(by_id.items())[:max_items]:
             fallback_items.append(
@@ -277,7 +316,10 @@ def _build_review_md(
     return "\n".join(lines).strip() + "\n"
 
 
-def _build_oxlint_config(rules: Sequence[PrioritizedPatternRule]) -> dict[str, Any]:
+def _build_oxlint_config(
+    rules: Sequence[PrioritizedPatternRule],
+    by_id: Mapping[str, Mapping[str, Any]],
+) -> dict[str, Any]:
     merged_rules: dict[str, Any] = {
         "eslint/no-empty": "error",
         "typescript/no-explicit-any": "error",
@@ -285,6 +327,15 @@ def _build_oxlint_config(rules: Sequence[PrioritizedPatternRule]) -> dict[str, A
     for item in rules:
         for rule_name, severity in PATTERN_OXLINT_RULES.get(item.pattern_id, {}).items():
             merged_rules[rule_name] = severity
+        card = by_id.get(item.pattern_id)
+        if card is not None:
+            card_linter = card.get("linterRules")
+            if isinstance(card_linter, Mapping):
+                card_oxlint = card_linter.get("oxlint")
+                if isinstance(card_oxlint, Mapping):
+                    for rule_name, severity in card_oxlint.items():
+                        if isinstance(rule_name, str) and rule_name.strip():
+                            merged_rules[rule_name.strip()] = severity
 
     return {
         "$schema": "./node_modules/oxlint/configuration_schema.json",
@@ -296,29 +347,63 @@ def _build_oxlint_config(rules: Sequence[PrioritizedPatternRule]) -> dict[str, A
     }
 
 
-def _build_eslint_config(rules: Sequence[PrioritizedPatternRule]) -> str:
+def _build_eslint_config(
+    rules: Sequence[PrioritizedPatternRule],
+    by_id: Mapping[str, Mapping[str, Any]],
+) -> str:
     ids = {item.pattern_id for item in rules}
+    extra_eslint_rules: dict[str, str] = {
+        "no-empty": "error",
+        "no-eval": "error",
+    }
     restricted_syntax: list[str] = []
 
-    if "L1-05" in ids or "L4-01" in ids:
+    for item in rules:
+        card = by_id.get(item.pattern_id)
+        if card is None:
+            continue
+        card_linter = card.get("linterRules")
+        if not isinstance(card_linter, Mapping):
+            continue
+        card_eslint = card_linter.get("eslint")
+        if isinstance(card_eslint, list):
+            for entry in card_eslint:
+                if not isinstance(entry, str):
+                    continue
+                cleaned = entry.strip()
+                if (
+                    cleaned
+                    and cleaned != "no-restricted-syntax"
+                    and _ESLINT_RULE_NAME_RE.match(cleaned)
+                ):
+                    extra_eslint_rules.setdefault(cleaned, "error")
+
+    if {"L1-05", "L1-15", "L4-01"} & ids:
         restricted_syntax.append(
             "        {\n"
             "          selector: \"CallExpression[callee.property.name='filter'][arguments.0.name='Boolean']\",\n"
-            "          message: \"L1-05/L4-01: .filter(Boolean) は 0 や '' を誤削除します。.filter((x) => x != null) を使ってください。\",\n"
+            "          message: \"L1-15/L4-01: .filter(Boolean) は 0 や '' を誤削除します。.filter((x) => x != null) を使ってください。\",\n"
             "        },"
         )
-    if "L3-04" in ids:
+    if {"L3-04", "L3-15"} & ids:
         restricted_syntax.append(
             "        {\n"
             "          selector: \"JSXAttribute[name.name='dangerouslySetInnerHTML']\",\n"
-            "          message: \"L3-04: dangerouslySetInnerHTML は XSS リスクのため禁止です。\",\n"
+            "          message: \"L3-15: dangerouslySetInnerHTML は XSS リスクのため禁止です。\",\n"
             "        },"
         )
-    if "L1-01" in ids:
+    if {"L1-01"} & ids:
         restricted_syntax.append(
             "        {\n"
             "          selector: \"CatchClause[body.body.length=0]\",\n"
             "          message: \"L1-01: 空の catch ブロックによる例外握りつぶしは禁止です。\",\n"
+            "        },"
+        )
+    if {"L4-07"} & ids:
+        restricted_syntax.append(
+            "        {\n"
+            "          selector: \"TSAsExpression > TSAsExpression > TSUnknownKeyword\",\n"
+            "          message: \"L4-07: テストフィクスチャへの as unknown as キャストは契約ドリフトを隠蔽するため禁止です。\",\n"
             "        },"
         )
     if not restricted_syntax:
@@ -329,14 +414,18 @@ def _build_eslint_config(rules: Sequence[PrioritizedPatternRule]) -> str:
             "        },"
         )
 
+    rule_lines = [
+        f'      "{name}": "{sev}",'
+        for name, sev in sorted(extra_eslint_rules.items())
+    ]
+    rules_header = "\n".join(rule_lines)
     syntax_block = "\n".join(restricted_syntax)
     return (
         "// AI Audit Coach generated ESLint Flat Config excerpt\n"
         "export default [\n"
         "  {\n"
         "    rules: {\n"
-        "      \"no-empty\": \"error\",\n"
-        "      \"no-eval\": \"error\",\n"
+        f"{rules_header}\n"
         "      \"no-restricted-syntax\": [\n"
         "        \"error\",\n"
         f"{syntax_block}\n"
@@ -347,10 +436,30 @@ def _build_eslint_config(rules: Sequence[PrioritizedPatternRule]) -> str:
     )
 
 
-def _build_ruff_config(rules: Sequence[PrioritizedPatternRule]) -> str:
+def _build_ruff_config(
+    rules: Sequence[PrioritizedPatternRule],
+    by_id: Mapping[str, Mapping[str, Any]],
+) -> str:
     selected: set[str] = {"E722", "BLE001", "B904", "S602"}
     for item in rules:
         selected.update(PATTERN_RUFF_SELECT.get(item.pattern_id, ()))
+        card = by_id.get(item.pattern_id)
+        if card is None:
+            continue
+        card_linter = card.get("linterRules")
+        if not isinstance(card_linter, Mapping):
+            continue
+        card_ruff = card_linter.get("ruff")
+        if isinstance(card_ruff, list):
+            for raw_code in card_ruff:
+                if not isinstance(raw_code, str):
+                    continue
+                stripped = raw_code.strip()
+                if not stripped or stripped.upper().startswith("N/A"):
+                    continue
+                m = _RUFF_RULE_CODE_RE.match(stripped)
+                if m:
+                    selected.add(m.group(1))
 
     ordered = sorted(selected)
     select_list = ", ".join(f'"{code}"' for code in ordered)
@@ -371,13 +480,14 @@ def build_rule_export(
     max_items: int = 8,
 ) -> RuleExportResult:
     """Build REVIEW.md and oxlint/eslint/ruff rule exports from pattern atlas and mastery stats."""
+    by_id = _index_patterns_by_id(patterns)
     source_mode, source_notice, prioritized = _select_prioritized_patterns(
-        patterns, mastery_map, max_items=max_items
+        by_id, mastery_map, max_items=max_items
     )
     review_md = _build_review_md(source_mode, source_notice, prioritized)
-    oxlint_config = _build_oxlint_config(prioritized)
-    eslint_config = _build_eslint_config(prioritized)
-    ruff_config = _build_ruff_config(prioritized)
+    oxlint_config = _build_oxlint_config(prioritized, by_id)
+    eslint_config = _build_eslint_config(prioritized, by_id)
+    ruff_config = _build_ruff_config(prioritized, by_id)
 
     return RuleExportResult(
         source_mode=source_mode,

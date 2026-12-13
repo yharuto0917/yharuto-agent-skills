@@ -1,4 +1,4 @@
-"""Deterministic diff smell scanner mapped to Pattern Atlas IDs (L1-01..L4-04)."""
+"""Deterministic diff smell scanner mapped to 100-pattern Atlas IDs (3-tier precision)."""
 
 from __future__ import annotations
 
@@ -29,12 +29,21 @@ except ImportError:
 
 Severity = Literal["high", "medium", "low"]
 
-WAIVER_COMMENT_RE = re.compile(
-    r"(?:audit-waiver:|intentionally\s+ignored|fire-and-forget|telemetry|analytics|metrics)",
+# Only match actual comments (`//`, `#`, `/* ... */`) so identifiers like `metrics`
+# or `analytics` in code NEVER bypass security or quality detectors.
+_COMMENT_EXTRACT_RE = re.compile(
+    r"(?:^|\s)//\s*(.+)$|(?:^|\s)#\s*(.+)$|/\*\s*(.+?)\s*\*/"
+)
+EXPLICIT_WAIVER_COMMENT_RE = re.compile(
+    r"(?:audit-waiver:|intentionally\s+ignored)",
+    re.IGNORECASE,
+)
+CATCH_WAIVER_COMMENT_RE = re.compile(
+    r"(?:audit-waiver:|intentionally\s+ignored|fire-and-forget|\btelemetry\b)",
     re.IGNORECASE,
 )
 
-# L1-01: Empty catch, silent fallback catch, type bypasses
+# L1-01: Empty catch & silent fallback catch
 EMPTY_JS_CATCH_ONE_LINE_RE = re.compile(
     r"\bcatch\s*(?:\([^)]*\))?\s*\{\s*(?://[^\n]*)?\s*\}"
 )
@@ -43,8 +52,20 @@ SILENT_FALLBACK_CATCH_RE = re.compile(
 )
 JS_CATCH_START_RE = re.compile(r"\bcatch\s*(?:\(([^)]*)\))?\s*\{\s*$")
 PY_EXCEPT_START_RE = re.compile(r"^(\s*)except(?:\s+[^:]+)?\s*:\s*(pass|\.\.\.)?\s*$")
+
+# L1-06: Type-check bypass inside trust boundaries (non-test files)
 TYPE_BYPASS_RE = re.compile(
     r"(?:\bas\s+any\b|@ts-ignore\b|@ts-nocheck\b|#\s*type:\s*ignore(?:\s*$|\s+#))"
+)
+
+# L1-07: Production defensive guards accommodating incomplete test mocks
+MOCK_DEFENSIVE_GUARD_RE = re.compile(
+    r"""typeof\s+[A-Za-z_$][\w$]*(?:(?:\?\.|\.)(?:classList|dataset|style|addEventListener|removeEventListener|querySelector|querySelectorAll|getElementById|setAttribute|getAttribute|appendChild|toggle|add|remove|contains|split|trim|slice)\b)+\s*[!=]==\s*['"]function['"]"""
+)
+
+# L1-08: Stringified code embedding / dynamic code execution bypassing typecheck & bundler
+STRINGIFIED_CODE_OR_EVAL_RE = re.compile(
+    r"(?:\bnew\s+Function\s*\(|(?:(?<![.$\w])|(?:window|globalThis)\.)eval\s*\(|\b(?:setTimeout|setInterval)\s*\(\s*['\"`])"
 )
 
 # L1-02: Paraphrasing comments (non-why comments)
@@ -80,13 +101,19 @@ PY_PASSTHROUGH_DEF_RE = re.compile(
     r"^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(([^)]*)\)\s*(?:->\s*[^:]+)?:\s*return\s+(?:await\s+)?([A-Za-z_][\w.]*)\s*\(([^)]*)\)\s*$"
 )
 
-# L1-05: Non-idiomatic / anti-pattern loops & .filter(Boolean)
+# L1-05: Deep control nesting (4+ levels)
+CONTROL_FLOW_KEYWORD_RE = re.compile(r"^\s*(?:if|else\s+if|for|while|switch)\b")
+
+# L1-15: .filter(Boolean) dropping legitimate 0 / "" boundary values
 FILTER_BOOLEAN_RE = re.compile(r"\.filter\(\s*Boolean\s*\)")
+
+# L1-16: .forEach(async ...) unawaited promises
 FOREACH_ASYNC_RE = re.compile(r"\.forEach\(\s*async\b")
+
+# L1-17: Quadratic O(N^2) spread inside .reduce()
 REDUCE_SPREAD_RE = re.compile(
     r"\.reduce\(\s*\([^)]*\)\s*=>\s*(?:\(\s*\{\s*\.\.\.|\[?\s*\.\.\.)"
 )
-CONTROL_FLOW_KEYWORD_RE = re.compile(r"^\s*(?:if|else\s+if|for|while|switch)\b")
 
 # L2-01: Direct SQL / DB mutation inside HTTP handlers or UI components
 HANDLER_DB_RE = re.compile(
@@ -151,18 +178,22 @@ PATH_CONTAINMENT_WAIVER_RE = re.compile(
     re.IGNORECASE,
 )
 
-# L3-04: Injection (XSS / SQL / OS Command)
-XSS_RE = re.compile(
-    r"(?:dangerouslySetInnerHTML|\.innerHTML\s*=|\.outerHTML\s*=|document\.write\s*\(|v-html\s*=)"
-)
-CMD_INJECTION_RE = re.compile(
-    r"(?:\bshell\s*=\s*True\b|\bos\.system\s*\(|\bexecSync\s*\(\s*`[^`]*\$\{|\bchild_process\.exec\s*\()"
-)
+# L3-04: SQL / Query Injection (strictly separated from L3-14 OS Command & L3-15 DOM XSS)
 SQL_TEMPLATE_OR_CONCAT_RE = re.compile(
     r"(?:`[^`]*\b(?:SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM)\b[^`]*\$\{"
     r"|f['\"][^'\"]*\b(?:SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM)\b[^'\"]*\{[^}]+\}"
     r"|['\"][^'\"]*\b(?:SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM)\b[^'\"]*['\"]\s*\+)",
     re.IGNORECASE,
+)
+
+# L3-14: OS Command / Argument Injection
+CMD_INJECTION_RE = re.compile(
+    r"(?:\bshell\s*=\s*True\b|\bos\.system\s*\(|\bexecSync\s*\(\s*`[^`]*\$\{|\bchild_process\.exec\s*\()"
+)
+
+# L3-15: DOM XSS & dangerous HTML/URI sinks
+XSS_RE = re.compile(
+    r"(?:dangerouslySetInnerHTML|\.innerHTML\s*=|\.outerHTML\s*=|document\.write\s*\(|v-html\s*=)"
 )
 
 # L3-05: TOCTOU / Read-Modify-Write race condition
@@ -195,12 +226,12 @@ MOCK_CALL_ASSERT_RE = re.compile(
     re.IGNORECASE,
 )
 
-# L4-03: Weakened / skipped tests
+# L4-03: Weakened / skipped tests (Reward Hacking)
 SKIPPED_TEST_RE = re.compile(
     r"(?:\b(?:test|it|describe)\.skip\s*\(|@unittest\.skip|@pytest\.mark\.skip|\bexpect\s*\(\s*true\s*\)\s*\.toBe\s*\(\s*true\s*\)|\bassert\s+True\b)"
 )
 
-# L4-04: Mock/real spec drift via forced type casts in tests
+# L4-07: Forced type casts on test fixtures causing real DB/API contract drift (resolved from L4-04 split)
 TEST_MOCK_CAST_RE = re.compile(r"\bas\s+unknown\s+as\b|\bas\s+any\b")
 
 
@@ -254,8 +285,39 @@ def _strip_arg_names(args_str: str) -> list[str]:
     return args
 
 
+def _extract_comment_text(line: str) -> str:
+    """Return comment text from `//`, `#`, or `/* */` on `line`, or empty string if none."""
+    match = _COMMENT_EXTRACT_RE.search(line)
+    if not match:
+        return ""
+    for group in match.groups():
+        if group:
+            return group.strip()
+    return ""
+
+
 def _has_waiver(line: str, prev_line: str = "") -> bool:
-    return bool(WAIVER_COMMENT_RE.search(line) or WAIVER_COMMENT_RE.search(prev_line))
+    """Check ONLY actual comments for explicit waiver directives (`audit-waiver:` / `intentionally ignored`)."""
+    for candidate in (line, prev_line):
+        comment = _extract_comment_text(candidate)
+        if comment and EXPLICIT_WAIVER_COMMENT_RE.search(comment):
+            return True
+    return False
+
+
+def _has_catch_waiver(
+    line: str,
+    prev_line: str = "",
+    inner_comments: Sequence[str] = (),
+) -> bool:
+    """Check actual comments on or inside a catch/except block for explicit or telemetry waivers."""
+    if _has_waiver(line, prev_line):
+        return True
+    for candidate in (line, prev_line, *inner_comments):
+        comment = _extract_comment_text(candidate)
+        if comment and CATCH_WAIVER_COMMENT_RE.search(comment):
+            return True
+    return False
 
 
 def _indent_level(content: str) -> int:
@@ -286,9 +348,10 @@ def _scan_single_file(parsed: ParsedDiffFile) -> list[SmellFinding]:
                 new_lines[pos_idx + 1] if pos_idx + 1 < len(new_lines) else None
             )
             waived = _has_waiver(text, prev_text)
+            catch_waived = _has_catch_waiver(text, prev_text)
 
-            # --- L1-01: Empty catch, silent fallback catch, type bypass ---
-            if not waived:
+            # --- L1-01: Empty catch & silent fallback catch ---
+            if not catch_waived:
                 if EMPTY_JS_CATCH_ONE_LINE_RE.search(text):
                     findings.append(
                         SmellFinding(
@@ -318,8 +381,8 @@ def _scan_single_file(parsed: ParsedDiffFile) -> list[SmellFinding]:
                         )
                     )
                 elif JS_CATCH_START_RE.search(text):
-                    # Inspect immediate block body for empty or silent-return catch
                     body_lines: list[DiffLine] = []
+                    block_comments: list[str] = []
                     closing_line = dl.line_number
                     for look in range(pos_idx + 1, min(len(new_lines), pos_idx + 6)):
                         candidate = new_lines[look]
@@ -327,12 +390,16 @@ def _scan_single_file(parsed: ParsedDiffFile) -> list[SmellFinding]:
                         if stripped == "}":
                             closing_line = candidate.line_number
                             break
-                        if stripped and not stripped.startswith("//"):
+                        if stripped.startswith("//") or stripped.startswith("/*"):
+                            block_comments.append(candidate.content)
+                        elif stripped:
                             body_lines.append(candidate)
                     else:
                         closing_line = dl.line_number
 
-                    if closing_line > dl.line_number:
+                    if closing_line > dl.line_number and not _has_catch_waiver(
+                        text, prev_text, block_comments
+                    ):
                         if not body_lines:
                             findings.append(
                                 SmellFinding(
@@ -403,7 +470,9 @@ def _scan_single_file(parsed: ParsedDiffFile) -> list[SmellFinding]:
                                 severity="high",
                             )
                         )
-                    elif next_dl is not None:
+                    elif next_dl is not None and not _has_catch_waiver(
+                        text, prev_text, (next_dl.content,)
+                    ):
                         next_stripped = next_dl.content.strip()
                         if next_stripped in {"pass", "..."}:
                             findings.append(
@@ -434,18 +503,48 @@ def _scan_single_file(parsed: ParsedDiffFile) -> list[SmellFinding]:
                                 )
                             )
 
-                if TYPE_BYPASS_RE.search(text) and not is_test:
+            # --- L1-06 / L1-07 / L1-08: Type bypass, mock-accommodating guards, stringified code/eval ---
+            if not waived and not is_test:
+                if TYPE_BYPASS_RE.search(text):
                     findings.append(
                         SmellFinding(
-                            pattern_id="L1-01",
+                            pattern_id="L1-06",
                             file=path,
                             start_line=dl.line_number,
                             end_line=dl.line_number,
                             signal_code="TYPE_BYPASS",
                             matched_text=text.strip(),
-                            explanation="as any や型検査無視ディレクティブにより静的型保証が無効化されています。",
-                            fix_suggestion="入力境界では unknown + 実行時バリデーション（Zod 等）で型を絞り込み、型回避を除去してください。",
+                            explanation="as any や型検査無視ディレクティブにより信頼境界内の静的型保証が無効化されています。",
+                            fix_suggestion="入力境界では unknown + 実行時バリデーション（Zod 等）で型を絞り込み、型検査バイパスを除去してください。",
                             severity="medium",
+                        )
+                    )
+                if MOCK_DEFENSIVE_GUARD_RE.search(text):
+                    findings.append(
+                        SmellFinding(
+                            pattern_id="L1-07",
+                            file=path,
+                            start_line=dl.line_number,
+                            end_line=dl.line_number,
+                            signal_code="MOCK_DEFENSIVE_GUARD",
+                            matched_text=text.strip(),
+                            explanation="標準型・実DOMで必ず存在するメソッドへの typeof 存在判定が本番コードへ混入しています（不完全なテストモックへの迎合）。",
+                            fix_suggestion="本番コードから不要な存在ガードを除去し、テスト側で標準準拠の DOM / フィクスチャを用意してください。",
+                            severity="medium",
+                        )
+                    )
+                if STRINGIFIED_CODE_OR_EVAL_RE.search(text):
+                    findings.append(
+                        SmellFinding(
+                            pattern_id="L1-08",
+                            file=path,
+                            start_line=dl.line_number,
+                            end_line=dl.line_number,
+                            signal_code="STRINGIFIED_CODE_OR_EVAL",
+                            matched_text=text.strip(),
+                            explanation="new Function / eval / 文字列タイマーにより型検査・バンドラ・CSP を素通りする動的コード実行が行われています。",
+                            fix_suggestion="文字列化コードを廃止し、型検査とバンドル対象に含まれる通常のモジュール関数・宣言的ディスパッチへ置き換えてください。",
+                            severity="high",
                         )
                     )
 
@@ -515,26 +614,26 @@ def _scan_single_file(parsed: ParsedDiffFile) -> list[SmellFinding]:
                             )
                             break
 
-            # --- L1-05: Non-idiomatic patterns (.filter(Boolean), forEach(async), reduce spread, deep nesting) ---
+            # --- L1-05 (deep nesting) & L1-15 / L1-16 / L1-17 (orthogonal loop/idiom defects) ---
             if not waived:
                 if FILTER_BOOLEAN_RE.search(text):
                     findings.append(
                         SmellFinding(
-                            pattern_id="L1-05",
+                            pattern_id="L1-15",
                             file=path,
                             start_line=dl.line_number,
                             end_line=dl.line_number,
                             signal_code="FILTER_BOOLEAN",
                             matched_text=text.strip(),
                             explanation=".filter(Boolean) は 0 や空文字 '' などの正当な falsy 値まで黙って除外し、型絞り込みも効きません。",
-                            fix_suggestion=".filter((x) => x != null) のように nullish 判定を明示する述語関数へ置き換えてください。",
+                            fix_suggestion=".filter((x): x is T => x != null) のように nullish 判定を明示する型述語へ置き換えてください。",
                             severity="medium",
                         )
                     )
                 if FOREACH_ASYNC_RE.search(text):
                     findings.append(
                         SmellFinding(
-                            pattern_id="L1-05",
+                            pattern_id="L1-16",
                             file=path,
                             start_line=dl.line_number,
                             end_line=dl.line_number,
@@ -548,7 +647,7 @@ def _scan_single_file(parsed: ParsedDiffFile) -> list[SmellFinding]:
                 if REDUCE_SPREAD_RE.search(text):
                     findings.append(
                         SmellFinding(
-                            pattern_id="L1-05",
+                            pattern_id="L1-17",
                             file=path,
                             start_line=dl.line_number,
                             end_line=dl.line_number,
@@ -705,36 +804,8 @@ def _scan_single_file(parsed: ParsedDiffFile) -> list[SmellFinding]:
                             )
                         )
 
-            # --- L3-04: Injection (XSS / OS command / SQL concat) ---
+            # --- L3-04 (SQLi) / L3-14 (OS Command Injection) / L3-15 (DOM XSS) ---
             if not is_test and not waived:
-                if XSS_RE.search(text):
-                    findings.append(
-                        SmellFinding(
-                            pattern_id="L3-04",
-                            file=path,
-                            start_line=dl.line_number,
-                            end_line=dl.line_number,
-                            signal_code="DOM_XSS_SINK",
-                            matched_text=text.strip(),
-                            explanation="未サニタイズの HTML 挿入シンク（dangerouslySetInnerHTML / innerHTML 等）が使われており XSS の危険があります。",
-                            fix_suggestion="通常のテキストノード描画または厳格なサニタイザ・構造化コンポーネント描画へ置き換えてください。",
-                            severity="high",
-                        )
-                    )
-                if CMD_INJECTION_RE.search(text):
-                    findings.append(
-                        SmellFinding(
-                            pattern_id="L3-04",
-                            file=path,
-                            start_line=dl.line_number,
-                            end_line=dl.line_number,
-                            signal_code="COMMAND_INJECTION_SINK",
-                            matched_text=text.strip(),
-                            explanation="シェル展開を伴うコマンド実行（shell=True / execSync 文字列連結等）によりコマンドインジェクションの危険があります。",
-                            fix_suggestion="引数配列による実行（subprocess.run([...], shell=False) / execFile）へ変更し、入力値を厳格に検証してください。",
-                            severity="high",
-                        )
-                    )
                 if SQL_TEMPLATE_OR_CONCAT_RE.search(text):
                     findings.append(
                         SmellFinding(
@@ -746,6 +817,34 @@ def _scan_single_file(parsed: ParsedDiffFile) -> list[SmellFinding]:
                             matched_text=text.strip(),
                             explanation="SQL 文へ文字列結合・テンプレート展開で値を埋め込んでおり、SQL インジェクション脆弱性になります。",
                             fix_suggestion="プレースホルダとバインドパラメータを用いたプリペアドステートメントへ書き換えてください。",
+                            severity="high",
+                        )
+                    )
+                if CMD_INJECTION_RE.search(text):
+                    findings.append(
+                        SmellFinding(
+                            pattern_id="L3-14",
+                            file=path,
+                            start_line=dl.line_number,
+                            end_line=dl.line_number,
+                            signal_code="COMMAND_INJECTION_SINK",
+                            matched_text=text.strip(),
+                            explanation="シェル展開を伴うコマンド実行（shell=True / execSync 文字列連結等）により OS コマンドインジェクションの危険があります。",
+                            fix_suggestion="引数配列による実行（subprocess.run([...], shell=False) / execFile）へ変更し、入力値と先頭ハイフン引数を厳格に検証してください。",
+                            severity="high",
+                        )
+                    )
+                if XSS_RE.search(text):
+                    findings.append(
+                        SmellFinding(
+                            pattern_id="L3-15",
+                            file=path,
+                            start_line=dl.line_number,
+                            end_line=dl.line_number,
+                            signal_code="DOM_XSS_SINK",
+                            matched_text=text.strip(),
+                            explanation="未サニタイズの HTML 挿入シンク（dangerouslySetInnerHTML / innerHTML 等）が使われており DOM XSS の危険があります。",
+                            fix_suggestion="通常のテキストノード描画または厳格なサニタイザ・構造化コンポーネント描画へ置き換えてください。",
                             severity="high",
                         )
                     )
@@ -817,7 +916,7 @@ def _scan_single_file(parsed: ParsedDiffFile) -> list[SmellFinding]:
                     )
                 )
 
-            # --- L4-02 / L4-03 / L4-04: Test-file smells ---
+            # --- L4-02 / L4-03 / L4-07: Test-file smells ---
             if is_test and not waived:
                 if MOCK_CALL_ASSERT_RE.search(text) or (
                     MOCK_RETURN_RE.search(text)
@@ -855,13 +954,13 @@ def _scan_single_file(parsed: ParsedDiffFile) -> list[SmellFinding]:
                 if TEST_MOCK_CAST_RE.search(text):
                     findings.append(
                         SmellFinding(
-                            pattern_id="L4-04",
+                            pattern_id="L4-07",
                             file=path,
                             start_line=dl.line_number,
                             end_line=dl.line_number,
                             signal_code="FORCED_MOCK_TYPE_CAST",
                             matched_text=text.strip(),
-                            explanation="テスト用モックに `as unknown as` / `as any` を強制しており、実スキーマやAPI契約の破壊変更を見逃します。",
+                            explanation="テスト用フィクスチャに `as unknown as` / `as any` を強制しており、実スキーマやAPI契約の破壊変更を見逃します。",
                             fix_suggestion="実スキーマ・公開型に完全準拠したファクトリ関数からテストデータを生成してください。",
                             severity="medium",
                         )

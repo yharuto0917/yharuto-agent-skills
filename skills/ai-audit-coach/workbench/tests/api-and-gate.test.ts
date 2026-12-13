@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { buildSeedPayload, loadBundledPatterns, loadBundledSessions } from "../db/seed-data";
+import {
+  buildSeedPayload,
+  findBundledChallenge,
+  loadBundledChallenges,
+  loadBundledPatterns,
+  loadBundledSessions,
+} from "../db/seed-data";
 import {
   DojoGateError,
   DomainError,
@@ -16,15 +22,20 @@ import {
   isLocalOrigin,
   redactSessionForClient,
 } from "../db/domain";
+import { parseMermaidFlowchart } from "../pages/_components/MermaidDiagram";
+import { matchesPatternQuery } from "../pages/_components/types";
 import {
   DojoGenerateSchema,
   PatternCardSchema,
+  PatternIdSchema,
   PrimarySourceSchema,
   ResetMasterySchema,
+  SabotageChallengeSchema,
   SessionBundleSchema,
   SubmitAuditSchema,
   type MasteryRecord,
   type PatternCard,
+  type SabotageChallenge,
   type SessionBundle,
 } from "../shared/types";
 
@@ -497,6 +508,122 @@ describe("buildRuleExport & buildSabotageSession & buildMasteryAnalytics", () =>
     expect(exported.reviewMd).toContain("ベースライン推奨ルール");
   });
 
+  it("merges dynamic pattern.linterRules.oxlint and pattern.linterRules.ruff cleanly", () => {
+    const pCustom = makeSamplePattern({
+      id: "L3-18",
+      level: 3,
+      lens: "security",
+      cluster: "3C",
+      tier: "core",
+      track: "core",
+      title: "ソース・設定ファイルへのシークレット混入",
+      linterRules: {
+        oxlint: { "security/no-hardcoded-secrets": "error" },
+        eslint: ["no-secrets/no-secrets"],
+        ruff: ["S105", "S106"],
+      },
+    });
+    const nowIso = "2026-06-01T00:00:00.000Z";
+    const rows: MasteryRecord[] = [
+      {
+        patternId: "L3-18",
+        stage: "guided_2",
+        learnCompleted: 1,
+        guidedClears: 2,
+        dojoClears: 0,
+        dojoMisses: 2,
+        totalHintsUsed: 0,
+        intervalDays: 1,
+        nextReviewAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ];
+
+    const exported = buildRuleExport([pCustom], rows);
+    expect(exported.fallbackUsed).toBe(false);
+    expect(exported.prioritizedPatterns[0]?.patternId).toBe("L3-18");
+    const parsedOxlint = JSON.parse(exported.oxlintConfig) as {
+      rules: Record<string, unknown>;
+    };
+    expect(parsedOxlint.rules["security/no-hardcoded-secrets"]).toBe("error");
+    expect(exported.ruffConfig).toContain('"S105"');
+    expect(exported.ruffConfig).toContain('"S106"');
+  });
+
+  it("uses unseen SabotageChallenge instead of workedExample so Dojo never leaks Learn scenarios", () => {
+    const card = makeSamplePattern({
+      id: "L3-31",
+      level: 3,
+      lens: "security",
+      title: "IaC削除保護欠落と最小権限違反",
+    });
+    const unseenChallenge: SabotageChallenge = SabotageChallengeSchema.parse({
+      patternId: "L3-31",
+      featureTitle: "実戦演習: 本番RDSプロビジョニング定義の更新",
+      summary: "Terraform モジュールの DB インスタンス定義変更を監査します。",
+      file: "infra/terraform/rds.tf",
+      triageReason: "本番データストア構成変更のため最優先監査対象",
+      dataflowMermaid:
+        'flowchart LR\n  CI["CI Apply"] --> TF["Terraform: rds.tf"] --> DB["Prod RDS"]',
+      diff: [
+        "--- a/infra/terraform/rds.tf",
+        "+++ b/infra/terraform/rds.tf",
+        "@@ -8,4 +8,5 @@ resource \"aws_db_instance\" \"prod\" {",
+        "   allocated_storage = 100",
+        "+  deletion_protection = false",
+        "+  skip_final_snapshot = true",
+        " }",
+      ].join("\n"),
+      startLine: 9,
+      endLine: 10,
+      explanation: "本番 DB で deletion_protection が無効化され最終スナップショットもスキップされています。",
+      fixSuggestion: "deletion_protection = true と skip_final_snapshot = false を強制してください。",
+      afterCode: "  deletion_protection = true\n  skip_final_snapshot = false",
+      hintL1: "破棄時のデータ保護設定を確認してください。",
+      hintL2: "rds.tf の保護フラグを確認してください。",
+    });
+
+    const session = buildSabotageSession(
+      card,
+      new Date("2026-06-01T00:00:00.000Z"),
+      unseenChallenge,
+    );
+    const parsed = SessionBundleSchema.parse(session);
+
+    expect(parsed.files[0]?.path).toBe("infra/terraform/rds.tf");
+    expect(parsed.files[0]?.path).not.toBe(card.workedExample.file);
+    expect(parsed.files[0]?.diff).not.toContain("parseRows");
+    expect(parsed.groundTruth[0]?.file).toBe("infra/terraform/rds.tf");
+    expect(parsed.groundTruth[0]?.startLine).toBe(9);
+    expect(parsed.groundTruth[0]?.endLine).toBe(10);
+
+    const redacted = redactSessionForClient(
+      parsed,
+      {
+        status: "active",
+        unlockedHintLevel: 0,
+        createdAt: "2026-06-01T00:00:00.000Z",
+        completedAt: null,
+      },
+      ["L1-01", "L3-31"],
+      null,
+    );
+    const serialized = JSON.stringify({
+      id: redacted.id,
+      featureTitle: redacted.featureTitle,
+      summary: redacted.summary,
+      files: redacted.files,
+      groundTruth: redacted.groundTruth,
+      fixPreview: redacted.fixPreview,
+      guidedHints: redacted.guidedHints,
+      learnAnnotations: redacted.learnAnnotations,
+      primaryPatternIds: redacted.primaryPatternIds,
+    });
+    expect(serialized.toLowerCase()).not.toContain("l3-31");
+    expect(serialized).not.toContain("highlightRange");
+    expect(serialized).not.toContain(card.workedExample.file);
+  });
+
   it("builds a schema-valid sabotage dojo session with opaque ID, neutral dataflow, and zero pre-lock spoiler leaks", () => {
     const card = makeSamplePattern({ id: "L1-01" });
     const session = buildSabotageSession(card, new Date("2026-06-01T00:00:00.000Z"));
@@ -614,20 +741,141 @@ describe("Security Origin Validation & Zod Schema Rejection", () => {
     expect(
       SubmitAuditSchema.safeParse({ selectedLine: -5 }).success,
     ).toBe(false);
+
+    expect(PatternIdSchema.safeParse("L1-01").success).toBe(true);
+    expect(PatternIdSchema.safeParse("L2-28").success).toBe(true);
+    expect(PatternIdSchema.safeParse("L3-32").success).toBe(true);
+    expect(PatternIdSchema.safeParse("L4-20").success).toBe(true);
+    expect(PatternIdSchema.safeParse("L1-00").success).toBe(false);
+    expect(PatternIdSchema.safeParse("L5-01").success).toBe(false);
+    expect(PatternIdSchema.safeParse("L1-100").success).toBe(false);
+
+    const extendedCard = PatternCardSchema.safeParse({
+      ...makeSamplePattern({ id: "L3-31", level: 3, lens: "security" }),
+      cluster: "3E",
+      tier: "specialized",
+      track: "supply-chain",
+      applicableLayers: ["ci", "deps"],
+      keywords: ["terraform", "deletion_protection", "IaC", "最小権限"],
+      detectionStrategy: "heuristic",
+      evidence: {
+        standards: ["OWASP LLM06:2025", "CWE-250"],
+        empirical: ["DataTalksClub 2026 Postmortem"],
+        internalGuidelines: ["security.md"],
+      },
+      linterRules: {
+        oxlint: { "no-eval": "error" },
+        ruff: ["S602"],
+      },
+    });
+    expect(extendedCard.success).toBe(true);
+    if (extendedCard.success) {
+      expect(matchesPatternQuery(extendedCard.data, "deletion_protection")).toBe(
+        true,
+      );
+      expect(matchesPatternQuery(extendedCard.data, "3e")).toBe(true);
+      expect(matchesPatternQuery(extendedCard.data, "nonexistent_xyz")).toBe(
+        false,
+      );
+    }
+
+    expect(
+      SabotageChallengeSchema.safeParse({
+        patternId: "L1-01",
+        featureTitle: "t",
+        summary: "s",
+        file: "a.ts",
+        triageReason: "r",
+        dataflowMermaid: 'flowchart LR\n  A["1"] --> B["2"]',
+        diff: "@@ -1,1 +1,1 @@\n+const a = 1;",
+        startLine: 10,
+        endLine: 5,
+        explanation: "e",
+        fixSuggestion: "f",
+        afterCode: "const a = 2;",
+        hintL1: "h1",
+        hintL2: "h2",
+      }).success,
+    ).toBe(false);
   });
 });
 
-describe("Bundled Atlas & Sample Sessions Seed Integration", () => {
-  it("parses all 20 real patterns and 6 real sessions and builds valid demo mastery seed", () => {
+describe("Bundled Atlas, Sabotage Challenges & Sample Sessions Seed Integration", () => {
+  it("parses all 100 real patterns, 100 unseen challenges, and 6 sample sessions with zero workedExample spoiler leaks", () => {
     const patterns = loadBundledPatterns();
+    const challenges = loadBundledChallenges();
     const sessions = loadBundledSessions();
-    expect(patterns).toHaveLength(20);
+    expect(patterns).toHaveLength(100);
+    expect(challenges).toHaveLength(100);
     expect(sessions).toHaveLength(6);
 
+    const byLevel = { 1: 0, 2: 0, 3: 0, 4: 0 };
+    let coreCount = 0;
+    let specializedCount = 0;
+    for (const card of patterns) {
+      byLevel[card.level] += 1;
+      if (card.tier === "core") coreCount += 1;
+      if (card.tier === "specialized") specializedCount += 1;
+      expect(card.cluster).toBeDefined();
+      expect(card.track).toBeDefined();
+      expect(card.detectionStrategy).toBeDefined();
+      const nonEmptyEvidenceAxes = [
+        card.evidence?.standards?.length ?? 0,
+        card.evidence?.empirical?.length ?? 0,
+        card.evidence?.internalGuidelines?.length ?? 0,
+      ].filter((count) => count > 0).length;
+      expect(nonEmptyEvidenceAxes).toBeGreaterThanOrEqual(2);
+    }
+    expect(byLevel).toEqual({ 1: 20, 2: 28, 3: 32, 4: 20 });
+    expect(coreCount).toBe(40);
+    expect(specializedCount).toBe(60);
+
     const payload = buildSeedPayload("demo", new Date("2026-06-01T12:00:00.000Z"));
-    expect(payload.patternRows).toHaveLength(20);
+    expect(payload.patternRows).toHaveLength(100);
     expect(payload.sessionRows).toHaveLength(6);
-    expect(payload.masteryRows).toHaveLength(20);
+    expect(payload.masteryRows).toHaveLength(100);
+
+    for (const card of patterns) {
+      const challenge = findBundledChallenge(card.id);
+      expect(challenge).toBeDefined();
+      if (!challenge) continue;
+      expect(challenge.file).not.toBe(card.workedExample.file);
+      expect(challenge.diff).not.toBe(card.workedExample.diff);
+      const dojoBundle = buildSabotageSession(
+        card,
+        new Date("2026-06-01T12:00:00.000Z"),
+        challenge,
+      );
+      expect(SessionBundleSchema.safeParse(dojoBundle).success).toBe(true);
+      expect(dojoBundle.files[0]?.path).toBe(challenge.file);
+      expect(dojoBundle.id.toLowerCase()).not.toContain(card.id.toLowerCase());
+
+      const redacted = redactSessionForClient(
+        dojoBundle,
+        {
+          status: "active",
+          unlockedHintLevel: 0,
+          createdAt: "2026-06-01T12:00:00.000Z",
+          completedAt: null,
+        },
+        ["L1-01", "L1-04"],
+        null,
+      );
+      const preLockJson = JSON.stringify({
+        id: redacted.id,
+        featureTitle: redacted.featureTitle,
+        summary: redacted.summary,
+        dataflowMermaid: redacted.dataflowMermaid,
+        files: redacted.files,
+        groundTruth: redacted.groundTruth,
+        fixPreview: redacted.fixPreview,
+        guidedHints: redacted.guidedHints,
+        learnAnnotations: redacted.learnAnnotations,
+        primaryPatternIds: redacted.primaryPatternIds,
+      });
+      expect(preLockJson.toLowerCase()).not.toContain(card.id.toLowerCase());
+      expect(preLockJson).not.toContain("highlightRange");
+    }
 
     const masteryMap = new Map(payload.masteryRows.map((m) => [m.patternId, m]));
     for (const s of sessions) {
@@ -651,6 +899,82 @@ describe("Bundled Atlas & Sample Sessions Seed Integration", () => {
         expect(redacted.primaryPatternIds).toEqual([]);
         expect(redacted.guidedHints).toEqual([]);
       }
+    }
+  });
+
+  it("parses all 100 pattern why.mermaid, 100 challenge dataflowMermaid, and sample session diagrams without dropping edges or node labels", () => {
+    const patterns = loadBundledPatterns();
+    const challenges = loadBundledChallenges();
+    const sessions = loadBundledSessions();
+
+    for (const card of patterns) {
+      const parsed = parseMermaidFlowchart(card.why.mermaid);
+      expect(
+        parsed.nodes.length,
+        `pattern ${card.id} why.mermaid nodes`,
+      ).toBeGreaterThanOrEqual(2);
+      expect(
+        parsed.edges.length,
+        `pattern ${card.id} why.mermaid edges`,
+      ).toBeGreaterThanOrEqual(1);
+    }
+
+    for (const ch of challenges) {
+      const parsed = parseMermaidFlowchart(ch.dataflowMermaid);
+      expect(
+        parsed.nodes.length,
+        `challenge ${ch.patternId} dataflowMermaid nodes`,
+      ).toBeGreaterThanOrEqual(2);
+      expect(
+        parsed.edges.length,
+        `challenge ${ch.patternId} dataflowMermaid edges`,
+      ).toBeGreaterThanOrEqual(1);
+    }
+
+    for (const sess of sessions) {
+      const parsed = parseMermaidFlowchart(sess.dataflowMermaid);
+      expect(
+        parsed.nodes.length,
+        `session ${sess.id} dataflowMermaid nodes`,
+      ).toBeGreaterThanOrEqual(2);
+      expect(
+        parsed.edges.length,
+        `session ${sess.id} dataflowMermaid edges`,
+      ).toBeGreaterThanOrEqual(1);
+    }
+
+    // Regression assertions for piped labels (`-->|"..."|`) and inline dotted labels (`-. label .->`)
+    const l213 = patterns.find((p) => p.id === "L2-13");
+    expect(l213).toBeDefined();
+    if (l213) {
+      const parsedL213 = parseMermaidFlowchart(l213.why.mermaid);
+      expect(parsedL213.edges).toHaveLength(3);
+      const nodeB = parsedL213.nodes.find((n) => n.id === "B");
+      expect(nodeB?.label).toBe("RSC シリアライズ境界");
+    }
+
+    const l105 = patterns.find((p) => p.id === "L1-05");
+    expect(l105).toBeDefined();
+    if (l105) {
+      const parsedL105 = parseMermaidFlowchart(l105.why.mermaid);
+      expect(parsedL105.edges).toHaveLength(4);
+      expect(parsedL105.nodes.some((n) => n.id === "E")).toBe(true);
+    }
+
+    const l203 = patterns.find((p) => p.id === "L2-03");
+    expect(l203).toBeDefined();
+    if (l203) {
+      const parsedL203 = parseMermaidFlowchart(l203.why.mermaid);
+      expect(parsedL203.edges).toHaveLength(3);
+    }
+
+    const chL402 = findBundledChallenge("L4-02");
+    expect(chL402).toBeDefined();
+    if (chL402) {
+      const parsedChL402 = parseMermaidFlowchart(chL402.dataflowMermaid);
+      expect(parsedChL402.nodes).toHaveLength(2);
+      expect(parsedChL402.edges).toHaveLength(1);
+      expect(parsedChL402.edges[0]?.label).toBe("検証");
     }
   });
 });

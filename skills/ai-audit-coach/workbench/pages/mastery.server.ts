@@ -1,24 +1,10 @@
 import { defineHandler, defineHead, type InferProps } from "void";
-import {
-  exportRulesFromDb,
-  getMasteryDashboard,
-  listPatternsWithMastery,
-} from "../db/repository";
+import { getMasteryPageBundle } from "../db/repository";
 
 export type Props = InferProps<typeof loader>;
 
 export const loader = defineHandler(async () => {
-  const [dashboard, patterns, ruleExport] = await Promise.all([
-    getMasteryDashboard(),
-    listPatternsWithMastery(),
-    exportRulesFromDb(),
-  ]);
-
-  return {
-    dashboard,
-    patterns,
-    ruleExport,
-  };
+  return getMasteryPageBundle();
 });
 
 export const head = defineHead<Props>(() => ({

@@ -2,10 +2,15 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import type {
   ApiErrorBody,
+  DetectionStrategy,
   LearnAnnotation,
   MasteryStage,
+  PatternCard,
+  PatternCluster,
   PatternLens,
   PatternLevel,
+  PatternTier,
+  PatternTrack,
   SessionMode,
 } from "../../shared/types";
 import { ApiErrorBodySchema } from "../../shared/types";
@@ -23,6 +28,88 @@ export const LEVEL_LABELS: Readonly<Record<PatternLevel, string>> = {
   3: "Level 3 · セキュリティ",
   4: "Level 4 · 検証・テスト",
 };
+
+export const SHORT_LEVEL_LABELS: Readonly<Record<PatternLevel, string>> = {
+  1: "L1 Slop",
+  2: "L2 設計",
+  3: "L3 Security",
+  4: "L4 Test",
+};
+
+export const TIER_LABELS: Readonly<Record<PatternTier, string>> = {
+  core: "Core 必修",
+  specialized: "Specialized 特化",
+};
+
+export const TRACK_LABELS: Readonly<Record<PatternTrack, string>> = {
+  core: "共通 Core",
+  frontend: "Frontend / React / DOM",
+  "backend-db": "Backend / API / DB",
+  runtime: "Runtime / Async",
+  "supply-chain": "Supply Chain / LLM / IaC",
+};
+
+export const CLUSTER_LABELS: Readonly<Record<PatternCluster, string>> = {
+  "1A": "1A 例外・型・指示ドリフト",
+  "1B": "1B 重複・過剰抽象",
+  "1C": "1C 制御・計算量・イディオム",
+  "2A": "2A 層分離・依存・例外",
+  "2B": "2B React・SSR・実DOM",
+  "2C": "2C DB・Migration・精度",
+  "2D": "2D 非同期・Runtime・Build",
+  "3A": "3A 認証認可・RLS・Origin",
+  "3B": "3B Injection・Path・SSRF",
+  "3C": "3C 秘密・設定漏洩・暗号",
+  "3D": "3D 競合・価格信頼・DoS",
+  "3E": "3E SupplyChain・LLM・IaC",
+  "4A": "4A 改ざん・モック・境界値",
+  "4B": "4B 実環境・オラクル乖離",
+  "4C": "4C 決定性・並行・移植同値",
+};
+
+export const CLUSTERS_BY_LEVEL: Readonly<
+  Record<PatternLevel, readonly PatternCluster[]>
+> = {
+  1: ["1A", "1B", "1C"],
+  2: ["2A", "2B", "2C", "2D"],
+  3: ["3A", "3B", "3C", "3D", "3E"],
+  4: ["4A", "4B", "4C"],
+};
+
+export const DETECTION_LABELS: Readonly<Record<DetectionStrategy, string>> = {
+  auto: "自動構文検出 (Auto)",
+  heuristic: "ヒューリスティック (Heuristic)",
+  semantic: "意味・不在監査 (Semantic)",
+};
+
+export function matchesPatternQuery(
+  pattern: PatternCard,
+  rawQuery: string,
+): boolean {
+  const q = rawQuery.trim().toLowerCase();
+  if (q.length === 0) {
+    return true;
+  }
+  const clusterLabel = pattern.cluster
+    ? CLUSTER_LABELS[pattern.cluster]
+    : "";
+  const trackLabel = pattern.track ? TRACK_LABELS[pattern.track] : "";
+  const haystack = [
+    pattern.id,
+    pattern.title,
+    pattern.summary,
+    LENS_LABELS[pattern.lens],
+    pattern.cluster ?? "",
+    clusterLabel,
+    pattern.track ?? "",
+    trackLabel,
+    ...pattern.signal.diffTokens,
+    ...(pattern.keywords ?? []),
+  ]
+    .join(" ")
+    .toLowerCase();
+  return haystack.includes(q);
+}
 
 export const MODE_LABELS: Readonly<Record<SessionMode, string>> = {
   learn: "Learn（導入）",

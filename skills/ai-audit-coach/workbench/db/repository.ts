@@ -23,6 +23,7 @@ import {
   SessionStatusSchema,
 } from "../shared/types";
 import { ensureSeeded, resetSeededMastery } from "./bootstrap";
+import { findBundledChallenge } from "./seed-data";
 import {
   DomainError,
   applyDojoSubmission,
@@ -113,12 +114,10 @@ async function loadAllMastery(): Promise<MasteryRecord[]> {
   return rows.map(decodeMasteryRow);
 }
 
-export async function listPatternsWithMastery(): Promise<PatternWithMastery[]> {
-  await ensureSeeded();
-  const [patternList, masteryList] = await Promise.all([
-    loadAllPatterns(),
-    loadAllMastery(),
-  ]);
+function mergePatternsWithMastery(
+  patternList: readonly PatternCard[],
+  masteryList: readonly MasteryRecord[],
+): PatternWithMastery[] {
   const masteryMap = new Map(masteryList.map((m) => [m.patternId, m]));
   const nowIso = new Date().toISOString();
 
@@ -141,6 +140,43 @@ export async function listPatternsWithMastery(): Promise<PatternWithMastery[]> {
       mastery: record,
     };
   });
+}
+
+export async function listPatternsWithMastery(): Promise<PatternWithMastery[]> {
+  await ensureSeeded();
+  const [patternList, masteryList] = await Promise.all([
+    loadAllPatterns(),
+    loadAllMastery(),
+  ]);
+  return mergePatternsWithMastery(patternList, masteryList);
+}
+
+export async function getMasteryPageBundle(): Promise<{
+  dashboard: MasteryDashboardResponse;
+  patterns: PatternWithMastery[];
+  ruleExport: RuleExportPayload;
+}> {
+  await ensureSeeded();
+  const [patternList, masteryList] = await Promise.all([
+    loadAllPatterns(),
+    loadAllMastery(),
+  ]);
+  const patternsWithMastery = mergePatternsWithMastery(patternList, masteryList);
+  const { dueDojoQueue, analytics } = buildMasteryAnalytics(
+    patternList,
+    masteryList,
+  );
+  const ruleExport = buildRuleExport(patternList, masteryList);
+
+  return {
+    dashboard: {
+      mastery: masteryList,
+      dueDojoQueue,
+      analytics,
+    },
+    patterns: patternsWithMastery,
+    ruleExport,
+  };
 }
 
 export async function getMasteryDashboard(): Promise<MasteryDashboardResponse> {
@@ -588,8 +624,9 @@ export async function generateDojoSession(
   assertDojoEligible([patternId], masteryMap);
 
   const patternCard = decodePatternRow(patternRow);
+  const challenge = findBundledChallenge(patternCard.id);
   const now = new Date();
-  const bundle = buildSabotageSession(patternCard, now);
+  const bundle = buildSabotageSession(patternCard, now, challenge);
   const nowIso = now.toISOString();
 
   await db.insert(sessions).values({

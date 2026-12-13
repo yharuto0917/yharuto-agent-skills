@@ -348,6 +348,17 @@ textarea {
   margin-bottom: 16px;
 }
 
+.wb-session-strip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
 .wb-session-groups {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -379,6 +390,10 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  max-height: 168px;
+  overflow-y: auto;
+  padding-right: 4px;
+  scroll-behavior: smooth;
 }
 
 .wb-session-tab {
@@ -726,6 +741,94 @@ textarea {
   flex-direction: column;
   gap: 4px;
   font-size: 0.85rem;
+}
+
+/* Dual-Anchor Evidence Tags */
+.wb-evidence-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--surface-paper);
+}
+
+.wb-evidence-row {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.wb-evidence-label {
+  min-width: 112px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--ink-secondary);
+  padding-top: 3px;
+}
+
+/* Dojo Reference Picker & Compact Pill Filters */
+.wb-dojo-picker {
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+  background-color: var(--surface-recessed);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wb-picker-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.wb-picker-search {
+  flex: 1 1 200px;
+  min-width: 180px;
+  padding: 5px 10px;
+  font-size: 0.82rem;
+}
+
+.wb-pill-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.wb-pill-btn {
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--surface-sheet);
+  color: var(--ink-secondary);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.wb-pill-btn:hover:not(:disabled) {
+  background-color: var(--surface-hover);
+  color: var(--ink-primary);
+}
+
+.wb-pill-btn[aria-pressed="true"] {
+  background-color: var(--ink-primary);
+  border-color: var(--ink-primary);
+  color: var(--ink-inverse);
+}
+
+.wb-pill-btn:disabled {
+  background-color: var(--surface-disabled);
+  border-color: var(--border-disabled);
+  color: var(--ink-disabled);
+  cursor: not-allowed;
 }
 
 /* Mermaid Diagram */
@@ -1119,9 +1222,37 @@ textarea {
   margin-bottom: 16px;
 }
 
+.wb-atlas-filter-card {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.wb-atlas-filters {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+}
+
+.wb-filter-select {
+  width: auto;
+  min-width: 164px;
+  flex: 0 1 auto;
+  padding: 5px 10px;
+  font-size: 0.82rem;
+}
+
+.wb-filter-search {
+  width: auto;
+  min-width: 220px;
+  flex: 1 1 220px;
+  padding: 5px 10px;
+  font-size: 0.82rem;
+}
+
 .wb-atlas-grid {
   display: grid;
-  grid-template-columns: minmax(290px, 0.82fr) minmax(0, 1.38fr);
+  grid-template-columns: minmax(300px, 0.84fr) minmax(0, 1.36fr);
   gap: 16px;
   align-items: start;
 }
@@ -1130,6 +1261,18 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  max-height: calc(100dvh - 220px);
+  overflow-y: auto;
+  padding-right: 4px;
+  position: sticky;
+  top: calc(var(--topbar-height) + 16px);
+}
+
+.wb-atlas-detail {
+  position: sticky;
+  top: calc(var(--topbar-height) + 16px);
+  max-height: calc(100dvh - 90px);
+  overflow-y: auto;
 }
 
 .wb-atlas-item {
@@ -1243,6 +1386,58 @@ textarea {
   max-height: 360px;
 }
 
+/* Collapsible Accordions (Mastery Queue & Matrix) */
+.wb-accordion {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background-color: var(--surface-paper);
+  overflow: hidden;
+}
+
+.wb-matrix-accordion {
+  background-color: var(--surface-sheet);
+}
+
+.wb-accordion-summary {
+  padding: 10px 14px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--ink-primary);
+  background-color: var(--surface-paper);
+  user-select: none;
+}
+
+.wb-accordion-summary:hover {
+  background-color: var(--surface-hover);
+}
+
+.wb-accordion[open] > .wb-accordion-summary {
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.wb-accordion-body {
+  padding: 12px 14px;
+  background-color: var(--surface-sheet);
+}
+
+.wb-due-scroll {
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.wb-locked-scroll {
+  max-height: 168px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
 /* Modal / Drawer */
 .wb-modal-backdrop {
   position: fixed;
@@ -1319,7 +1514,18 @@ textarea {
 }
 
 @media (max-width: 1080px) {
-  .wb-session-groups {
+  .wb-session-strip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.wb-session-groups {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -1339,6 +1545,16 @@ textarea {
   .wb-atlas-grid,
   .wb-mastery-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .wb-atlas-list {
+    position: static;
+    max-height: 380px;
+  }
+
+  .wb-atlas-detail {
+    position: static;
+    max-height: none;
   }
 
   .wb-kpi-grid {
