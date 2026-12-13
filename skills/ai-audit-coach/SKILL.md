@@ -98,24 +98,22 @@ python3 ${SKILL_DIR}/scripts/coach.py export-rules \
 
 ## ローカル Void TS Workbench 起動手順
 
-`void@1.14.0` は **Node `^24.22.0` または `>=26.12.0`** が必須である（Node 22 系では起動エラーになる）。実行前に必ず対応 Node へ `PATH` を通してから起動する。
+`start.sh` または `coach.py start` の **1コマンド** で、リポジトリ側からの起動時はグローバル配置（`~/.agents/skills/ai-audit-coach` と導入済み各エージェントのシンボリックリンク）も D1 習熟データと `node_modules` を保護したまま自動同期したうえで、対応する Node.js（`^24.22.0` または `>=26.12.0`）の自動検出（`PATH` / `nvm` / `fnm` / `volta` / `mise` / `asdf` / Homebrew）、初回または `package-lock.json` 更新時の依存導入・`prepare`、既起動検知、起動完了後のブラウザ自動オープンまでをまとめて行う（既存の学習データは通常起動では消えず、`--reset-db` 指定時のみ初期化する）。
 
 ```bash
-# Node 26 系（または 24.22+）へ切り替える例
-nvm use 26
-# または PATH の先頭へ通す例
-# export PATH="$HOME/.nvm/versions/node/<v24.22+ または v26.12+>/bin:$PATH"
-node -v
+# 1コマンドで起動（推奨）
+${SKILL_DIR}/start.sh
 
-cd ${SKILL_DIR}/workbench
-npm install
-npm run prepare
-npm run db:push
-npm run db:seed
-npm run dev
+# または Python CLI からオプション付きで起動
+python3 ${SKILL_DIR}/scripts/coach.py start [--port 5173] [--host 127.0.0.1] [--no-open] [--reset-db] [--no-sync-global] [--global-dir <path>] [--dry-run]
+
+# 起動せずにグローバル側 (~/.agents/skills/ai-audit-coach と各エージェントリンク) のみ同期
+python3 ${SKILL_DIR}/scripts/coach.py sync-global [--global-dir <path>] [--dry-run] [--format text|json]
 ```
 
-起動後、ブラウザで `http://127.0.0.1:5173`（またはコンソール表示のローカルポート）へアクセスする。
+手動で個別実行したい場合のみ、Node `^24.22.0` または `>=26.12.0`（例: `nvm use 26`）を有効にしたうえで `cd ${SKILL_DIR}/workbench && npm install && npm run prepare && npm run db:push && npm run db:seed && npm run dev` を実行する。
+
+起動後、ブラウザで `http://127.0.0.1:5173`（または `--port` 指定先）へアクセスする。
 
 ## リファレンス読込ガイド（JIT）
 
@@ -132,7 +130,7 @@ npm run dev
 
 ## セキュリティ・安全性ガイドライン
 
-- **ローカル通信限定（SSRF 防止）**: `--workbench-url` と `--push` は `http://localhost` / `http://127.0.0.1` / `http://[::1]` のみを許可し、外部ホスト・認証情報付き URL・リダイレクトは即座に拒否する。
+- **ローカル通信限定（SSRF 防止）**: `--workbench-url`・`--push`・`start --host` はループバック（`localhost` / `127.0.0.1` / `::1`）のみを許可し、外部ホスト・認証情報付き URL・リダイレクトは即座に拒否する。
 - **安全なコマンド実行**: `coach.py` の `git diff` 実行はすべて `subprocess.run([...], shell=False)` と範囲文字列検証を経由し、`--range` の先頭 `-` によるオプション注入を遮断する。
 - **データ整合性検証**: パターン図鑑やサンプルセッションを更新した後は必ず次を実行して契約違反ゼロを確認する。
 

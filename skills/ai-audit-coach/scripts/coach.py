@@ -2,6 +2,8 @@
 """AI Audit Coach CLI orchestrator (Python 3 standard library only).
 
 Subcommands:
+  - start:          Sync global copy, auto-detect Node ^24.22 || >=26.12, setup, and launch Workbench.
+  - sync-global:    Sync skill source files into ~/.agents/skills/ai-audit-coach and agent symlinks.
   - validate-atlas: Validate atlas/patterns.json and samples/sessions.json contracts.
   - brief:          Select 1-2 JIT Pattern Cards + Worked Example before coding.
   - bundle:         Build (and optionally push) a mode-gated SessionBundle from git/patch diff.
@@ -36,6 +38,14 @@ from diff_triage import (  # noqa: E402
     parse_unified_diff,
     triage_diff,
 )
+from launcher import (  # noqa: E402
+    DEFAULT_HOST as LAUNCHER_DEFAULT_HOST,
+    DEFAULT_PORT as LAUNCHER_DEFAULT_PORT,
+    LauncherSecurityError,
+    execute_launch,
+    format_global_sync_text,
+    sync_global_skill,
+)
 from mode_gate import (  # noqa: E402
     DOJO_GATE_EXIT_CODE,
     AuditMode,
@@ -53,6 +63,7 @@ from smell_detector import SmellFinding, scan_diff_files  # noqa: E402
 SKILL_ROOT = _SCRIPTS_DIR.parent
 DEFAULT_ATLAS_PATH = SKILL_ROOT / "atlas" / "patterns.json"
 DEFAULT_SAMPLES_PATH = SKILL_ROOT / "samples" / "sessions.json"
+DEFAULT_WORKBENCH_DIR = SKILL_ROOT / "workbench"
 
 ALLOWED_LOCAL_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1"})
 HTTP_TIMEOUT_SECONDS: float = 10.0
@@ -1913,6 +1924,76 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
+    # start
+    p_start = sub.add_parser(
+        "start",
+        help="Node 自動検出・初回自動セットアップ付きでローカル学習ワークベンチを起動",
+    )
+    p_start.add_argument(
+        "--port",
+        type=int,
+        default=LAUNCHER_DEFAULT_PORT,
+        help=f"待受ポート番号 (既定: {LAUNCHER_DEFAULT_PORT})",
+    )
+    p_start.add_argument(
+        "--host",
+        default=LAUNCHER_DEFAULT_HOST,
+        help=f"バインド先ホスト (127.0.0.1 / localhost / ::1 のみ許可, 既定: {LAUNCHER_DEFAULT_HOST})",
+    )
+    p_start.add_argument(
+        "--no-open",
+        action="store_true",
+        help="起動後にブラウザを自動で開かない",
+    )
+    p_start.add_argument(
+        "--reset-db",
+        action="store_true",
+        help="DB スキーマ適用とデモデータ再シードを実行してから起動",
+    )
+    p_start.add_argument(
+        "--no-sync-global",
+        action="store_true",
+        help="起動前のグローバルスキル同期 (~/.agents/skills/ai-audit-coach) をスキップ",
+    )
+    p_start.add_argument(
+        "--global-dir",
+        default=None,
+        help="グローバル同期先ディレクトリの上書きパス (既定: ~/.agents/skills/ai-audit-coach)",
+    )
+    p_start.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="検出した Node・実行ステップ・URL を表示するだけで起動しない",
+    )
+    p_start.add_argument(
+        "--format",
+        choices=("text", "json"),
+        default="text",
+        help="--dry-run 時の出力形式",
+    )
+
+    # sync-global
+    p_sync = sub.add_parser(
+        "sync-global",
+        help="スキル一式を ~/.agents/skills/ai-audit-coach へ同期し各エージェントのシンボリックリンクを更新",
+    )
+    p_sync.add_argument(
+        "--global-dir",
+        default=None,
+        help="同期先ディレクトリ (既定: ~/.agents/skills/ai-audit-coach)",
+    )
+    p_sync.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="ファイル変更を行わず同期予定のみ表示",
+    )
+    p_sync.add_argument(
+        "--format",
+        choices=("text", "json"),
+        default="text",
+        help="出力形式",
+    )
+
     # validate-atlas
     p_val = sub.add_parser("validate-atlas", help="atlas/patterns.json と samples/sessions.json の契約検証")
     p_val.add_argument("--atlas", default=str(DEFAULT_ATLAS_PATH), help="patterns.json のパス")
@@ -1962,6 +2043,36 @@ def build_parser() -> argparse.ArgumentParser:
     p_exp.add_argument("--atlas", default=str(DEFAULT_ATLAS_PATH), help="patterns.json のパス")
 
     return parser
+
+
+def _cmd_start(args: argparse.Namespace) -> int:
+    global_dir = Path(args.global_dir) if args.global_dir else None
+    return execute_launch(
+        workbench_dir=DEFAULT_WORKBENCH_DIR,
+        source_root=SKILL_ROOT,
+        host=args.host,
+        port=args.port,
+        open_browser=not args.no_open,
+        reset_db=args.reset_db,
+        sync_global=not args.no_sync_global,
+        global_root=global_dir,
+        dry_run=args.dry_run,
+        output_format=args.format,
+    )
+
+
+def _cmd_sync_global(args: argparse.Namespace) -> int:
+    global_dir = Path(args.global_dir) if args.global_dir else None
+    result = sync_global_skill(
+        source_root=SKILL_ROOT,
+        global_root=global_dir,
+        dry_run=args.dry_run,
+    )
+    if args.format == "json":
+        print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
+    else:
+        print(format_global_sync_text(result))
+    return 0
 
 
 def _cmd_validate_atlas(args: argparse.Namespace) -> int:
@@ -2127,6 +2238,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
     try:
+        if args.command == "start":
+            return _cmd_start(args)
+        if args.command == "sync-global":
+            return _cmd_sync_global(args)
         if args.command == "validate-atlas":
             return _cmd_validate_atlas(args)
         if args.command == "brief":
@@ -2142,7 +2257,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ModeGateError as exc:
         print(f"[BLOCKED] {exc}", file=sys.stderr)
         return DOJO_GATE_EXIT_CODE
-    except SecurityValidationError as exc:
+    except (SecurityValidationError, LauncherSecurityError) as exc:
         print(f"[SECURITY ERROR] {exc}", file=sys.stderr)
         return 1
     except (ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
