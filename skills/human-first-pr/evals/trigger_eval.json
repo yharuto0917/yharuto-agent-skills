@@ -40,6 +40,30 @@
     "should_trigger": true
   },
   {
+    "query": "/human-first-pr --extend で PR #318 を解説して。Go の並行処理もセキュリティ対策も不慣れなので、なぜその書き方なのかと落とし穴まで教えて、最後に理解度クイズもお願い。",
+    "should_trigger": true
+  },
+  {
+    "query": "/human-first-pr --html で現在のブランチ feat/invoice-preview の PR を、左ペインに図解と解説・右ペインにコードが出る独立スクロールの一時 HTML で読めるようにして。",
+    "should_trigger": true
+  },
+  {
+    "query": "/human-first-pr --extend --html で PR #502 を解説して。PERSONAL_MEMORY.md に合わせて未知の設計や言語イディオムを 2 ペイン HTML で読みつつ、読了後にチャットで理解度確認クイズをしたい。",
+    "should_trigger": true
+  },
+  {
+    "query": "Run /human-first-pr --extend --html on https://github.com/acme/payments/pull/209 so I can review the personalized two-pane HTML briefing and then take the comprehension quiz in chat.",
+    "should_trigger": true
+  },
+  {
+    "query": "PR #415 に使われている Rust の構文やセキュリティ対策がまったくわからない。コードは触らずに、予備知識ゼロ前提で設計のメリット・デメリットと採用場面まで噛み砕いて解説して、理解できたか確認クイズも出してほしい。",
+    "should_trigger": true
+  },
+  {
+    "query": "PR #277 が大きくてチャットだけだと追いにくい。左に全体図と読む順番、右に差分コードが別々にスクロールしてクリックでハイライト連動する一時 HTML ブリーフィングを作って、読み終わったら破棄できるようにして。",
+    "should_trigger": true
+  },
+  {
     "query": "このブランチ feat/oauth-pkce の実装が終わったので、.github/pull_request_template.md に沿って PR 本文を作成し、gh pr create で PR を出して。",
     "should_trigger": false
   },
@@ -77,6 +101,30 @@
   },
   {
     "query": "Issue #205 で報告されている format_iso_date(None) の AttributeError を直すコードとユニットテストを実装してコミットして。",
+    "should_trigger": false
+  },
+  {
+    "query": "Use /diff-explainer to generate a standalone teaching HTML report saved as diff-report.html in the repo for commit a1b2c3d.",
+    "should_trigger": false
+  },
+  {
+    "query": "diff-explainer を使って、直近のコミット差分に左カラムの学習注釈を付けた永続 HTML レポートを作成して保存して。",
+    "should_trigger": false
+  },
+  {
+    "query": "PR #604 をマージ前に監査したい。テスト網羅性審査と CI 実行を回した上で、確定不具合（Bug）と構造リスク（Risk）を洗い出してマージ判定を出して。",
+    "should_trigger": false
+  },
+  {
+    "query": "Do a strict pre-merge code review and security vulnerability audit on this PR diff, run the test suite, and list blockers with Change Request justifications.",
+    "should_trigger": false
+  },
+  {
+    "query": "PR を作成する前に自分の変更内容の理解度を厳しく検証したい。実装理由やアーキテクチャ選定を質問攻めにする激詰めレビューをやって。",
+    "should_trigger": false
+  },
+  {
+    "query": "Grill me before I open this PR — interrogate me harshly on every design choice and edge case in my local diff to verify I fully understand what I am about to ship.",
     "should_trigger": false
   }
 ]

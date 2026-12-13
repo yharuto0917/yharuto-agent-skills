@@ -26,7 +26,7 @@ import traceback
 from pathlib import Path
 from typing import Any, Dict, List, NoReturn, Optional, Sequence, Set, Tuple
 
-__version__ = "1.0.0"
+__version__ = "2.0.0"
 SCHEMA_VERSION = 1
 
 STANDARD_CLASSDEFS: Dict[str, Dict[str, str]] = {
@@ -54,7 +54,7 @@ SPECIAL_MERMAID_CHARS_RE = re.compile(r"[/()\[\]{}:;#&<>@]")
 
 # 許可バッジ4種: 🎯 (U+1F3AF), 🧠 (U+1F9E0), 👀 (U+1F440), ⏭️ (U+23ED U+FE0F?)
 ALLOWED_BADGE_EMOJIS: Set[str] = {"\U0001f3af", "\U0001f9e0", "\U0001f440", "\u23ed", "\u23ed\ufe0f"}
-TEXT_BADGE_RE = re.compile(r"\[(?:SCOPE|TARGET|MUST|SKIM|SKIP)\](?!\()")
+TEXT_BADGE_RE = re.compile(r"\[(?:SCOPE|Scope|TARGET|MUST|SKIM|SKIP)\](?!\()")
 
 # Unicode 絵文字検出（◎ ○ △ × → ← ↑ ↓ ✓ 等は誤検出しない）
 EMOJI_RE = re.compile(
@@ -151,11 +151,16 @@ BOLD_LABEL_COLON_INSIDE_RE = re.compile(
 
 CLASSIFICATION_LABEL_WORDS: Set[str] = {
     "改善点",
+    "主な改善点",
     "変更点",
+    "主な変更点",
+    "変更ポイント",
     "変更内容",
     "修正点",
+    "主な修正点",
     "修正内容",
     "注意点",
+    "主な注意点",
     "補足",
     "背景",
     "目的",
@@ -163,10 +168,24 @@ CLASSIFICATION_LABEL_WORDS: Set[str] = {
     "対応内容",
     "効果",
     "メリット",
+    "デメリット",
+    "利点",
+    "欠点",
     "リスク",
     "ポイント",
+    "主なポイント",
     "詳細",
     "概要",
+    "要約",
+    "まとめ",
+    "解説",
+    "説明",
+    "結論",
+    "影響",
+    "影響範囲",
+    "理由",
+    "テスト追加",
+    "確認事項",
     "summary",
     "changes",
     "improvements",
@@ -176,34 +195,19 @@ CLASSIFICATION_LABEL_WORDS: Set[str] = {
     "fix",
     "why",
     "what",
-}
-
-VALUE_LABEL_WORDS: Set[str] = {
-    "対象ファイル",
-    "ファイル",
-    "対象",
-    "ブランチ",
-    "ベース",
-    "関連issue",
-    "関連チケット",
-    "依存追加",
-    "依存更新",
-    "依存削除",
-    "コマンド",
-    "実行コマンド",
-    "環境",
-    "参照",
-    "参考",
-    "パス",
-    "url",
-    "path",
-    "file",
-    "target",
-    "branch",
-    "issue",
-    "status",
-    "pr",
-    "owner",
+    "pros",
+    "cons",
+    "benefits",
+    "risks",
+    "caveats",
+    "overview",
+    "background",
+    "purpose",
+    "conclusion",
+    "key point",
+    "key points",
+    "highlight",
+    "highlights",
 }
 
 AUXILIARY_KANJI_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
@@ -218,8 +222,13 @@ AUXILIARY_KANJI_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
 CJK_CHAR_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uff00-\uffef]")
 
 OVERVIEW_HEADING_RE = re.compile(
-    r"^(?:\d+[.)]\s*)?(?:全体像|PR\s*の概要|概要|TL\s*;?\s*DR|要約|変更概要|Summary|Overview|PR\s*Overview|PR\s*Summary)"
+    r"^(?:\d+[.)]\s*)?(?:(?:この\s*PR\s*の\s*|PR\s*の\s*)?全体像|PR\s*の概要|概要|TL\s*;?\s*DR|要約|変更概要|Summary|Overview|PR\s*Overview|PR\s*Summary)"
     r"(?:\s*(?:[（(][^）)]*[）)]|[:：].*))?$",
+    re.IGNORECASE,
+)
+
+READER_CALIBRATION_RE = re.compile(
+    r"^\s*>\s*(?:\*\*)?(?:解説調整|読者調整|パーソナライズ|個人設定|Reader\s*calibration|Personalization|\[PERSONALIZE\])(?:\*\*)?(?:[:：\s]|$)",
     re.IGNORECASE,
 )
 
@@ -228,7 +237,11 @@ FORBIDDEN_SIZE_S_HEADING_RE = re.compile(
     re.IGNORECASE,
 )
 READING_GUIDE_HEADING_RE = re.compile(
-    r"(?:読む順番|読むべき(?:ファイル|コード)|差分トリアージ|Reading\s*(?:Order|Guide)|Files\s+to\s+Read)",
+    r"(?:読む順番|読むべき(?:ファイル|コード|箇所)|最初に見る(?:箇所|ファイル)|今すぐ見る(?:箇所|ファイル)|見るべき(?:箇所|ファイル)|差分トリアージ|分割読解|チャンク|Reading\s*(?:Order|Guide|Chunks)|Files\s+to\s+Read|Where\s+to\s+Start|Must-Read)",
+    re.IGNORECASE,
+)
+XL_CHUNK_OVERVIEW_RE = re.compile(
+    r"(?:Chunk\s*\d+|チャンク\s*\d+|分割読解|Reading\s*Chunks)",
     re.IGNORECASE,
 )
 SCOPE_BANNER_RE = re.compile(r"^\s*>\s*(?:🎯\s*)?(?:\*\*)?(?:Scope|\[SCOPE\])(?:\*\*)?(?:[:：\s]|$)", re.IGNORECASE)
@@ -244,21 +257,38 @@ STANDARD_TEMPLATE_HEADINGS_FOR_YOMIYASU: Tuple[str, ...] = (
     "振る舞い・エッジケース図解",
     "主な変更ポイントと設計判断",
     "主な変更ポイント",
+    "主な変更と確認ポイント",
     "設計判断マトリクス",
     "変更ポイント",
     "読む順番ガイド",
     "読む順番マップ",
     "読むべきファイル",
+    "最初に見る箇所（Must-Read）",
+    "最初に見る箇所",
+    "今すぐ見る箇所",
+    "見るべき箇所",
     "差分トリアージと読むべきコード",
     "注意・確認ポイント",
     "検証・確認ポイント",
     "確認ポイント",
+    "要注意",
+    "要注意アラート",
+    "リスク注記",
     "検証ステータス",
     "検証結果",
     "チェックリスト",
     "メタ情報",
     "PR 分割読解ガイド",
     "分割読解ガイド",
+    "チャンク目次",
+    "読解チャンク",
+    "詳細解説: 実装の意図と言語・FWイディオム",
+    "詳細解説: 設計判断・トレードオフと採用基準",
+    "詳細解説: セキュリティ・安全性対策と適用場面",
+    "詳細解説",
+    "理解度チェック",
+    "理解度確認クイズ",
+    "確認クイズ",
 )
 
 TEST_DIR_NAMES: Set[str] = {"tests", "__tests__", "e2e"}
@@ -318,6 +348,12 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("file", nargs="?", help="PR解説 Markdown ファイル（省略または '-' で標準入力）")
     parser.add_argument("--size", choices=("S", "M", "L", "XL"), help="PR規模（--triage-json 未指定時は必須）")
+    parser.add_argument(
+        "--mode",
+        choices=("default", "extend"),
+        default="default",
+        help="解説モード（default / extend、既定: default）",
+    )
     parser.add_argument("--triage-json", help="pr_diff_triage.py の出力 JSON パス")
     parser.add_argument(
         "--badge-mode",
@@ -489,6 +525,9 @@ def _extract_headings(non_code_raw_lines: Sequence[str]) -> List[Dict[str, Any]]
 def _extract_overview_section(
     non_code_raw_lines: Sequence[str],
     headings: Sequence[Dict[str, Any]],
+    *,
+    raw_lines: Optional[Sequence[str]] = None,
+    mode: str = "default",
 ) -> Tuple[Optional[int], List[Tuple[int, str]]]:
     """全体像/概要セクションの開始行と (1-based行番号, 本文行) のリストを返す。"""
     overview_heading: Optional[Dict[str, Any]] = None
@@ -497,7 +536,18 @@ def _extract_overview_section(
             overview_heading = h
             break
 
+    def _is_overview_boundary(idx: int, raw: str) -> bool:
+        if raw_lines is not None and idx < len(raw_lines):
+            if re.match(r"^\s*(`{3,}|~{3,})", raw_lines[idx]):
+                return True
+        if SCOPE_BANNER_RE.match(raw) or raw.strip() == "---":
+            return True
+        if "<details" in raw.lower():
+            return True
+        return False
+
     lines_out: List[Tuple[int, str]] = []
+    skipped_calibration = 0
     if overview_heading is not None:
         start_idx = overview_heading["line"]
         for idx in range(start_idx, len(non_code_raw_lines)):
@@ -505,8 +555,11 @@ def _extract_overview_section(
             raw = non_code_raw_lines[idx]
             if re.match(r"^\s{0,3}#{1,6}\s+", raw):
                 break
-            if SCOPE_BANNER_RE.match(raw) or raw.strip() == "---":
+            if _is_overview_boundary(idx, raw):
                 break
+            if mode == "extend" and skipped_calibration < 1 and READER_CALIBRATION_RE.match(raw):
+                skipped_calibration += 1
+                continue
             stripped = raw.strip()
             if not stripped:
                 continue
@@ -515,14 +568,17 @@ def _extract_overview_section(
             lines_out.append((line_no, stripped))
         return overview_heading["line"], lines_out
 
-    # 見出しがない場合は最初の見出し・Scopeバナー・水平線より前の導入段落を対象とする
+    # 見出しがない場合は最初の見出し・Scopeバナー・水平線・コードフェンスより前の導入段落を対象とする
     first_heading_line = headings[0]["line"] if headings else len(non_code_raw_lines) + 1
     first_para_line: Optional[int] = None
     for idx in range(0, first_heading_line - 1):
         line_no = idx + 1
         raw = non_code_raw_lines[idx]
-        if SCOPE_BANNER_RE.match(raw) or raw.strip() == "---":
+        if _is_overview_boundary(idx, raw):
             break
+        if mode == "extend" and skipped_calibration < 1 and READER_CALIBRATION_RE.match(raw):
+            skipped_calibration += 1
+            continue
         stripped = raw.strip()
         if not stripped:
             if lines_out:
@@ -787,27 +843,61 @@ def _check_mermaid_blocks(
     size: str,
     badge_mode: str,
     findings: List[Dict[str, Any]],
+    mode: str = "default",
 ) -> int:
     max_nodes = 0
-    if size not in ("M", "L", "XL"):
+    if size not in ("M", "L", "XL") and not (size == "S" and mode == "extend"):
         return 0
 
-    if len(mermaid_blocks) > 3:
-        _add_finding(
-            findings,
-            rule_id="BR007_MERMAID_NODE_LIMIT",
-            severity="fail",
-            line=mermaid_blocks[3]["start_line"],
-            snippet=f"mermaid blocks={len(mermaid_blocks)}",
-            message=f"Mermaid ブロックが {len(mermaid_blocks)} 個あります（上限 3 ブロック: 主図解 1〜2 + pie 1）。",
-            suggestion="主図解 1〜2 個＋定量内訳 pie 1 個以内の計 3 ブロックまでに整理してください。",
-        )
+    if mode == "extend":
+        if len(mermaid_blocks) > 3:
+            _add_finding(
+                findings,
+                rule_id="BR007_MERMAID_NODE_LIMIT",
+                severity="fail",
+                line=mermaid_blocks[3]["start_line"],
+                snippet=f"mermaid blocks={len(mermaid_blocks)}",
+                message=f"--mode extend では Mermaid ブロックが {len(mermaid_blocks)} 個あります（上限 3 ブロック）。",
+                suggestion="主図解と補足図解を含めて計 3 ブロックまでに整理してください。",
+            )
+    else:
+        if len(mermaid_blocks) > 2:
+            _add_finding(
+                findings,
+                rule_id="BR007_MERMAID_NODE_LIMIT",
+                severity="fail",
+                line=mermaid_blocks[2]["start_line"],
+                snippet=f"mermaid blocks={len(mermaid_blocks)}",
+                message=f"Mermaid ブロックが {len(mermaid_blocks)} 個あります（通常モード上限 2 ブロック・推奨 1 ブロック）。",
+                suggestion="最も直感的な 1 枚絵（Hero Visual）に絞り、2 枚目が必要な場合のみ補足として 2 ブロック以内に収めてください。",
+            )
+        elif len(mermaid_blocks) > 1:
+            _add_finding(
+                findings,
+                rule_id="BR007_MERMAID_NODE_LIMIT",
+                severity="warn",
+                line=mermaid_blocks[1]["start_line"],
+                snippet=f"mermaid blocks={len(mermaid_blocks)}",
+                message=f"Mermaid ブロックが {len(mermaid_blocks)} 個あります（通常モードは認知負荷低減のため 1 図推奨・上限 2 図）。",
+                suggestion="1 枚絵で十分伝わる場合は 1 図へ絞り、2 図目が必要な場合は <details> 内への退避を検討してください。",
+            )
 
     for block in mermaid_blocks:
         lines: List[Tuple[int, str]] = block["lines"]
         diagram_type = _detect_mermaid_type(lines)
         unique_nodes: Set[str] = set()
         open_blocks: List[Tuple[int, str]] = []
+
+        if diagram_type == "pie":
+            _add_finding(
+                findings,
+                rule_id="BR007_MERMAID_NODE_LIMIT",
+                severity="warn",
+                line=block["start_line"],
+                snippet="pie",
+                message="Mermaid の `pie` チャートは 1 行 Scope サマリーへ置き換えられたため非推奨です。",
+                suggestion="割合表示は `> 🎯 Scope: ...` の 1 行サマリーに集約し、`pie` ブロックは省略してください。",
+            )
 
         if badge_mode == "text":
             for line_no, raw in lines:
@@ -1341,24 +1431,24 @@ def _check_mermaid_blocks(
 
         node_count = len(unique_nodes)
         max_nodes = max(max_nodes, node_count)
-        if node_count > 10:
+        if node_count > 8:
             _add_finding(
                 findings,
                 rule_id="BR007_MERMAID_NODE_LIMIT",
                 severity="fail",
                 line=block["start_line"],
                 snippet=f"{diagram_type} ({node_count} nodes)",
-                message=f"1つの Mermaid 図のユニークノード/アクター数が {node_count} 個あり、上限 10 個を超えています。",
-                suggestion="ファイル単位ではなく責務・モジュール単位で 8〜10 個以内に集約してください。",
+                message=f"1つの Mermaid 図のユニークノード/アクター数が {node_count} 個あり、上限 8 個を超えています。",
+                suggestion="ファイル単位ではなく責務・モジュール単位で 6 個以下目安（上限 8 個）に集約してください。",
             )
-        elif node_count >= 9:
+        elif node_count >= 7:
             _add_finding(
                 findings,
                 rule_id="BR007_MERMAID_NODE_LIMIT",
                 severity="warn",
                 line=block["start_line"],
                 snippet=f"{diagram_type} ({node_count} nodes)",
-                message=f"1つの Mermaid 図のユニークノード/アクター数が {node_count} 個あります（推奨最大 8〜10 個）。",
+                message=f"1つの Mermaid 図のユニークノード/アクター数が {node_count} 個あります（推奨 6 個以下・上限 8 個）。",
             )
 
     return max_nodes
@@ -1371,9 +1461,10 @@ def _check_mermaid_without_prose(
     details_ranges: Sequence[Tuple[int, int]],
     size: str,
     findings: List[Dict[str, Any]],
+    mode: str = "default",
 ) -> None:
-    """BR010: Mermaid 図を含む ## セクション内に言葉で補足する散文または箇条書き行が 1 行以上あるか検査する。"""
-    if size not in ("M", "L", "XL") or not mermaid_blocks:
+    """BR010: Mermaid 図の周辺（同一セクションまたは同一 <details> 内）に簡潔なキャプション・補足文が 1 行以上あるか検査する。"""
+    if (size not in ("M", "L", "XL") and not (size == "S" and mode == "extend")) or not mermaid_blocks:
         return
 
     # テーブル行を判定
@@ -1398,9 +1489,29 @@ def _check_mermaid_without_prose(
                 continue
         i += 1
 
+    def _is_caption_or_prose_line(line_no: int, raw: str) -> bool:
+        s = raw.strip()
+        if not s:
+            return False
+        if line_no in table_line_nos:
+            return False
+        if re.match(r"^\s{0,3}#{1,6}\s+", raw):
+            return False
+        if SCOPE_BANNER_RE.match(raw) or READER_CALIBRATION_RE.match(raw):
+            return False
+        if re.match(r"^[-*_]{3,}$", s):
+            return False
+        if re.match(r"^</?(?:details|summary)(?:\s[^>]*)?>", s, re.IGNORECASE):
+            # <details><summary>...</summary> 単体行は除外
+            stripped_tags = re.sub(r"</?(?:details|summary)(?:\s[^>]*)?>", "", s, flags=re.IGNORECASE).strip()
+            if not stripped_tags or "<summary" in s.lower():
+                return False
+        return True
+
     # セクション番号（## ごとに区切る）を各行へ割り当てる
     line_to_section: Dict[int, int] = {}
     section_has_prose: Dict[int, bool] = {}
+    details_has_prose: Dict[Tuple[int, int], bool] = {rng: False for rng in details_ranges}
     sec_id = 0
     for idx, raw in enumerate(non_code_raw_lines, start=1):
         if re.match(r"^\s{0,3}##\s+", raw):
@@ -1411,37 +1522,41 @@ def _check_mermaid_without_prose(
         line_to_section[idx] = sec_id
         section_has_prose.setdefault(sec_id, False)
 
-        s = raw.strip()
-        if not s:
+        if not _is_caption_or_prose_line(idx, raw):
             continue
-        if _line_in_ranges(idx, details_ranges):
-            continue
-        if idx in table_line_nos:
-            continue
-        if re.match(r"^\s{0,3}#{1,6}\s+", raw):
-            continue
-        if SCOPE_BANNER_RE.match(raw):
-            continue
-        if re.match(r"^[-*_]{3,}$", s):
-            continue
-        if re.match(r"^</?(?:details|summary)(?:\s[^>]*)?>$", s, re.IGNORECASE):
-            continue
-        # 散文または箇条書き行（引用注意注記含む）が 1 行以上あれば OK
-        section_has_prose[sec_id] = True
 
-    warned_sections: Set[int] = set()
+        in_rng: Optional[Tuple[int, int]] = None
+        for rng in details_ranges:
+            if rng[0] <= idx <= rng[1]:
+                in_rng = rng
+                break
+        if in_rng is not None:
+            details_has_prose[in_rng] = True
+        else:
+            section_has_prose[sec_id] = True
+
+    warned_keys: Set[Tuple[int, Optional[Tuple[int, int]]]] = set()
     for block in mermaid_blocks:
-        b_sec = line_to_section.get(block["start_line"], 0)
-        if not section_has_prose.get(b_sec, False) and b_sec not in warned_sections:
-            warned_sections.add(b_sec)
+        start_ln = block["start_line"]
+        b_sec = line_to_section.get(start_ln, 0)
+        in_rng = None
+        for rng in details_ranges:
+            if rng[0] <= start_ln <= rng[1]:
+                in_rng = rng
+                break
+
+        has_prose = details_has_prose.get(in_rng, False) if in_rng is not None else section_has_prose.get(b_sec, False)
+        key = (b_sec, in_rng)
+        if not has_prose and key not in warned_keys:
+            warned_keys.add(key)
             _add_finding(
                 findings,
                 rule_id="BR010_MERMAID_WITHOUT_PROSE",
                 severity="warn",
-                line=block["start_line"],
-                snippet="```mermaid (no prose in section)",
-                message="Mermaid 図を含むセクション内に、図の背景やポイントを言葉で補足する散文・箇条書きがありません。",
-                suggestion="図の前後に 2〜4 行程度の言語解説（従来課題・変更点・分岐条件など）を添えてください。",
+                line=start_ln,
+                snippet="```mermaid (no caption/prose nearby)",
+                message="Mermaid 図の周辺（同一セクションまたは折りたたみ内）に、図のポイントを伝える簡潔なキャプション・補足文がありません。",
+                suggestion="図の直前または直後に 1〜2 文の簡潔なキャプション（図が示す変化の核心）を添えてください。",
             )
 
 
@@ -1583,7 +1698,7 @@ def _check_emoji_hygiene(
                 is_scope_start = bool(re.match(r"^\s*>\s*🎯\s*(?:\*\*)?Scope\b", stripped, re.IGNORECASE))
                 is_target_label = bool(
                     re.match(
-                        r"^(?:#{1,6}\s*|[*_]*\s*)🎯\s*(?:人間が)?読む(?:べき(?:ファイル|コード)|順番)",
+                        r"^(?:#{1,6}\s*|[*_]*\s*)🎯\s*(?:(?:人間が)?読む(?:べき(?:ファイル|コード|箇所)|順番)|(?:最初に|今すぐ|見るべき)(?:見る)?(?:箇所|ファイル))",
                         stripped,
                     )
                 )
@@ -1594,7 +1709,7 @@ def _check_emoji_hygiene(
                         severity="warn",
                         line=line_no,
                         snippet=raw,
-                        message="`🎯` は Scope バナー行頭と `🎯 読むべきファイル` / `🎯 読む順番` ラベル以外では禁止されています。",
+                        message="`🎯` は Scope バナー行頭と `🎯 最初に見る箇所` / `🎯 読むべきファイル` ラベル以外では禁止されています。",
                     )
 
     if badge_mode == "auto" and saw_allowed_emoji_badge and saw_text_badge:
@@ -1607,19 +1722,6 @@ def _check_emoji_hygiene(
             message="同一解説内で絵文字バッジとテキストバッジ ([MUST]/[SKIM]/[SKIP]/[SCOPE]/[TARGET]) が混在しています。",
             suggestion="どちらかのモードに統一してください。",
         )
-
-
-def _looks_like_prose_sentence(val: str) -> bool:
-    """太字コロンラベルの値が短い識別子・数値・パスではなく説明文であるかを判定する。"""
-    stripped = val.strip()
-    if "。" in stripped:
-        return True
-    cleaned = re.sub(r"`[^`]+`|https?://\S+", "", stripped).strip()
-    if len(cleaned) >= 18 and re.search(r"[ぁ-んァ-ヶ一-龥]", cleaned):
-        return True
-    if len(cleaned.split()) >= 5:
-        return True
-    return False
 
 
 def _find_yomiyasu_lint() -> Optional[Path]:
@@ -1649,7 +1751,7 @@ def _is_allowed_badge_only_emoji_line(raw_line: str) -> bool:
             is_scope = bool(re.match(r"^\s*>\s*🎯\s*(?:\*\*)?Scope\b", stripped, re.IGNORECASE))
             is_target = bool(
                 re.match(
-                    r"^(?:#{1,6}\s*|[*_]*\s*)🎯\s*(?:人間が)?読む(?:べき(?:ファイル|コード)|順番)",
+                    r"^(?:#{1,6}\s*|[*_]*\s*)🎯\s*(?:(?:人間が)?読む(?:べき(?:ファイル|コード|箇所)|順番)|(?:最初に|今すぐ|見るべき)(?:見る)?(?:箇所|ファイル))",
                     stripped,
                 )
             )
@@ -1677,10 +1779,12 @@ def _run_yomiyasu_integration(
     raw_lines: Sequence[str],
     badge_mode: str,
     findings: List[Dict[str, Any]],
+    mode: str = "default",
 ) -> Dict[str, Any]:
     yomi_path = _find_yomiyasu_lint()
     if yomi_path is None:
         return {"available": False, "executed": False}
+    reader = "informed" if mode == "extend" else "expert"
     try:
         proc = subprocess.run(
             [
@@ -1690,7 +1794,7 @@ def _run_yomiyasu_integration(
                 "--doc-type",
                 "pr",
                 "--reader",
-                "expert",
+                reader,
                 "--json",
                 "-",
             ],
@@ -1702,15 +1806,15 @@ def _run_yomiyasu_integration(
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        return {"available": True, "executed": False, "error": str(exc)}
+        return {"available": True, "executed": False, "reader": reader, "error": str(exc)}
 
     if proc.returncode != 0:
-        return {"available": True, "executed": False, "returncode": proc.returncode}
+        return {"available": True, "executed": False, "reader": reader, "returncode": proc.returncode}
 
     try:
         data = json.loads(proc.stdout)
     except ValueError:
-        return {"available": True, "executed": False, "error": "invalid json"}
+        return {"available": True, "executed": False, "reader": reader, "error": "invalid json"}
 
     filtered_out = 0
     integrated = 0
@@ -1740,6 +1844,7 @@ def _run_yomiyasu_integration(
         "available": True,
         "executed": True,
         "path": str(yomi_path),
+        "reader": reader,
         "integrated_count": integrated,
         "filtered_count": filtered_out,
     }
@@ -1752,6 +1857,7 @@ def lint_pr_briefing(
     triage_data: Optional[Dict[str, Any]] = None,
     badge_mode: str = "auto",
     use_yomiyasu: bool = False,
+    mode: str = "default",
 ) -> Dict[str, Any]:
     """Chat 上の PR 解説 Markdown を BR001〜BR016 で検証し、結果辞書を返す。"""
     prep = _preprocess_markdown(text)
@@ -1766,7 +1872,12 @@ def lint_pr_briefing(
     findings: List[Dict[str, Any]] = []
 
     # BR001 & BR002: 冒頭全体像・概要セクションと長さ
-    overview_start_line, overview_lines = _extract_overview_section(non_code_raw_lines, headings)
+    overview_start_line, overview_lines = _extract_overview_section(
+        non_code_raw_lines,
+        headings,
+        raw_lines=raw_lines,
+        mode=mode,
+    )
     overview_chars = 0
     overview_substance_chars = 0
     overview_cjk_ratio = 0.0
@@ -1778,7 +1889,7 @@ def lint_pr_briefing(
             line=overview_start_line or 1,
             snippet=non_code_raw_lines[(overview_start_line or 1) - 1] if non_code_raw_lines else "",
             message="`## 全体像`（または `## PRの概要` / `## 概要` / `## TL;DR` / 導入段落）の本文が見つかりません。",
-            suggestion="変更の背景 (Why)・主な変更点・振る舞いの変化を自然な言葉で記述してください。",
+            suggestion="変更の結論と Before/After（または背景と振る舞いの変化）を簡潔な言葉で記述してください。",
         )
     else:
         cleaned_ov, overview_cjk_ratio, substance_ov = _normalize_overview_chars(overview_lines)
@@ -1788,21 +1899,21 @@ def lint_pr_briefing(
 
         fail_reasons: List[str] = []
         warn_reasons: List[str] = []
-        if ov_line_count > 18:
-            fail_reasons.append(f"非空行が {ov_line_count} 行あり上限 18 行を超えています")
-        elif 13 <= ov_line_count <= 18:
-            warn_reasons.append(f"非空行が {ov_line_count} 行あります（推奨 12 行以内）")
+        if ov_line_count > 8:
+            fail_reasons.append(f"非空行が {ov_line_count} 行あり上限 8 行を超えています")
+        elif ov_line_count > 5:
+            warn_reasons.append(f"非空行が {ov_line_count} 行あります（推奨 5 行以内）")
 
         if overview_cjk_ratio >= 0.30:
-            if overview_chars > 1000:
-                fail_reasons.append(f"日本語要約が {overview_chars} 字あり上限 1000 字を超えています")
-            elif 651 <= overview_chars <= 1000:
-                warn_reasons.append(f"日本語要約が {overview_chars} 字あります（推奨 650 字以内）")
+            if overview_chars > 500:
+                fail_reasons.append(f"日本語要約が {overview_chars} 字あり上限 500 字を超えています")
+            elif overview_chars > 300:
+                warn_reasons.append(f"日本語要約が {overview_chars} 字あります（推奨 300 字以内）")
         else:
-            if overview_chars > 2000:
-                fail_reasons.append(f"英語要約が {overview_chars} 文字あり上限 2000 文字を超えています")
-            elif 1301 <= overview_chars <= 2000:
-                warn_reasons.append(f"英語要約が {overview_chars} 文字あります（推奨 1300 文字以内）")
+            if overview_chars > 1000:
+                fail_reasons.append(f"英語要約が {overview_chars} 文字あり上限 1000 文字を超えています")
+            elif overview_chars > 600:
+                warn_reasons.append(f"英語要約が {overview_chars} 文字あります（推奨 600 文字以内）")
 
         if overview_substance_chars < 30:
             warn_reasons.append(
@@ -1817,7 +1928,7 @@ def lint_pr_briefing(
                 line=overview_lines[0][0],
                 snippet=overview_lines[0][1],
                 message=" / ".join(fail_reasons),
-                suggestion="要点を 3〜10 行（日本語 650 字以内 / 英語 1300 文字以内）に整理し、詳細は後続セクションへ分けてください。",
+                suggestion="冒頭は 10 秒で掴める 1〜5 行（日本語 300 字以内 / 英語 600 文字以内）に絞り、詳細は後続セクションや <details> へ分けてください。",
             )
         elif warn_reasons:
             _add_finding(
@@ -1827,11 +1938,11 @@ def lint_pr_briefing(
                 line=overview_lines[0][0],
                 snippet=overview_lines[0][1],
                 message=" / ".join(warn_reasons),
-                suggestion="背景・変更点・外部挙動の変化を過不足なく伝わる分量へ調整してください。",
+                suggestion="結論 1〜2 文＋Before/After のような簡潔なトップ要約へ整えてください。",
             )
 
-    # BR003: Size S 過剰要素禁止
-    if size == "S":
+    # BR003: Size S 過剰要素禁止（default モードのみ。<details> 段階開示および extend モードの深掘り要素は許可）
+    if size == "S" and mode == "default":
         for mb in mermaid_blocks:
             _add_finding(
                 findings,
@@ -1839,7 +1950,7 @@ def lint_pr_briefing(
                 severity="fail",
                 line=mb["start_line"],
                 snippet="```mermaid",
-                message="Size S では Mermaid 図の出力が禁止されています。",
+                message="Size S（通常モード）では Mermaid 図の出力が禁止されています。",
             )
         for i in range(len(non_code_raw_lines) - 1):
             if "|" in non_code_raw_lines[i] and re.match(
@@ -1851,17 +1962,8 @@ def lint_pr_briefing(
                     severity="fail",
                     line=i + 1,
                     snippet=non_code_raw_lines[i],
-                    message="Size S では Markdown 表の出力が禁止されています。",
+                    message="Size S（通常モード）では Markdown 表の出力が禁止されています。",
                 )
-        for d_start, _ in details_ranges:
-            _add_finding(
-                findings,
-                rule_id="BR003_SIZE_S_OVERKILL",
-                severity="fail",
-                line=d_start,
-                snippet=non_code_raw_lines[d_start - 1],
-                message="Size S では `<details>` 折りたたみの出力が禁止されています。",
-            )
         for h in headings:
             if FORBIDDEN_SIZE_S_HEADING_RE.search(h["text"]):
                 _add_finding(
@@ -1870,7 +1972,7 @@ def lint_pr_briefing(
                     severity="fail",
                     line=h["line"],
                     snippet=h["raw"],
-                    message=f"Size S ではトリアージ/図解/設計判断見出し (`{h['text']}`) は禁止されています。",
+                    message=f"Size S（通常モード）ではトリアージ/図解/設計判断見出し (`{h['text']}`) は禁止されています。",
                 )
         for line_no, raw in enumerate(non_code_raw_lines, start=1):
             if SCOPE_BANNER_RE.match(raw):
@@ -1880,11 +1982,21 @@ def lint_pr_briefing(
                     severity="fail",
                     line=line_no,
                     snippet=raw,
-                    message="Size S では Scope バナーの出力が禁止されています。",
+                    message="Size S（通常モード）では Scope バナーの出力が禁止されています。",
                 )
 
-    # BR004: Scope バナー (M/L/XL)
-    if size in ("M", "L", "XL"):
+    # BR004: 1行 Scope サマリー（safe_to_skip_files > 0 または Size L/XL または effective_lines >= 150 のみ必須）
+    scope_required = False
+    if size in ("L", "XL"):
+        scope_required = True
+    elif size == "M" and triage_data is not None:
+        triage_summary = triage_data.get("summary", {})
+        skip_files_for_scope = int(triage_summary.get("safe_to_skip_files", 0))
+        eff_lines_for_scope = int(triage_summary.get("effective_lines", 0))
+        if skip_files_for_scope > 0 or eff_lines_for_scope >= 150:
+            scope_required = True
+
+    if scope_required:
         has_scope = any(
             SCOPE_BANNER_RE.match(ln)
             and re.sub(
@@ -1902,8 +2014,8 @@ def lint_pr_briefing(
                 severity="fail",
                 line=1,
                 snippet="> 🎯 Scope: ...",
-                message=f"Size {size} では `> 🎯 Scope:` または `> [SCOPE]` のサマリー行（見かけ行数 vs 実質行数）が必須です。",
-                suggestion="`> 🎯 Scope: 総変更 +X / -Y行 → 実質読むべきコード Z行 (Nファイル / 推定読解時間 A〜B分)` を追加してください。",
+                message=f"ノイズ除外または大規模変更（Size {size}）では `> 🎯 Scope:` または `> [Scope]` の 1 行サマリーが必須です。",
+                suggestion="`> 🎯 Scope: 見る箇所 Nファイル (X行・約A分) ｜ 除外 Mファイル (Y行)`（Text-Only時は `> [Scope] ...`）を追加してください。",
             )
 
     # BR005 / BR006 / BR015 / BR016: 本文スキャン
@@ -2010,23 +2122,20 @@ def lint_pr_briefing(
                     )
                     break
 
-        # BR015: 分類太字ラベル箇条書き
+        # BR015: 汎用的な AI 分類太字ラベル箇条書きのみ禁止（具体技術用語や見出し語への誤爆を避ける）
         bm = BOLD_LABEL_COLON_RE.match(raw_line) or BOLD_LABEL_COLON_INSIDE_RE.match(raw_line)
         if bm:
             lbl = bm.group(1).strip()
-            val = bm.group(2).strip()
             lbl_low = lbl.lower()
-            is_val_label = lbl_low in VALUE_LABEL_WORDS and len(val) <= 80 and "。" not in val
-            is_class_label = lbl_low in CLASSIFICATION_LABEL_WORDS
-            if is_class_label or (not is_val_label and _looks_like_prose_sentence(val)):
+            if lbl_low in CLASSIFICATION_LABEL_WORDS:
                 _add_finding(
                     findings,
                     rule_id="BR015_CLASSIFICATION_BOLD_LABEL",
                     severity="fail",
                     line=line_no,
                     snippet=raw_line,
-                    message=f"分類太字ラベル箇条書き `- **{lbl}**: ...` が検出されました。",
-                    suggestion="太字ラベルとコロンを外し、1文の具体的な内容として書いてください。",
+                    message=f"汎用の分類太字ラベル箇条書き `- **{lbl}**: ...` が検出されました。",
+                    suggestion="太字ラベルとコロンを外すか、小見出し・1文の具体的な内容として書いてください。",
                 )
 
         # BR016: 補助動詞・形式名詞漢字
@@ -2043,13 +2152,14 @@ def lint_pr_briefing(
                 break
 
     # BR007 / BR008 / BR009 / BR010: Mermaid 検査
-    max_mermaid_nodes = _check_mermaid_blocks(mermaid_blocks, size, badge_mode, findings)
+    max_mermaid_nodes = _check_mermaid_blocks(mermaid_blocks, size, badge_mode, findings, mode=mode)
     _check_mermaid_without_prose(
         non_code_raw_lines=non_code_raw_lines,
         mermaid_blocks=mermaid_blocks,
         details_ranges=details_ranges,
         size=size,
         findings=findings,
+        mode=mode,
     )
 
     # BR011: Safe-to-Skip <details>
@@ -2074,35 +2184,27 @@ def lint_pr_briefing(
         if size in ("M", "L", "XL"):
             must_read_paths = [str(f["path"]) for f in triage_data.get("files", {}).get("must_read", []) if "path" in f]
             if must_read_paths:
-                table_rows = _extract_table_rows_outside_details(non_code_raw_lines, details_ranges)
-                guide_list_rows = _extract_reading_guide_list_rows(non_code_raw_lines, details_ranges)
-                guide_texts: List[str] = [" | ".join(cells) for _, cells in table_rows] + [txt for _, txt in guide_list_rows]
-                guide_entries: List[Tuple[int, str]] = [(ln, " | ".join(cells)) for ln, cells in table_rows] + guide_list_rows
+                full_doc_text = "\n".join(non_code_raw_lines)
+                outside_lines = [
+                    (idx, ln)
+                    for idx, ln in enumerate(non_code_raw_lines, start=1)
+                    if not _line_in_ranges(idx, details_ranges)
+                ]
+                outside_text = "\n".join(ln for _, ln in outside_lines)
+
+                def _matches_xl_prefix(mp: str, lines_seq: Sequence[str]) -> bool:
+                    for txt in lines_seq:
+                        for cand in _extract_path_candidates_from_cell(txt):
+                            prefix = cand.rstrip("*").rstrip("/")
+                            if prefix and (mp == prefix or mp.startswith(prefix + "/")):
+                                return True
+                    return False
 
                 missing_paths: List[str] = []
                 for mp in must_read_paths:
-                    found = any(mp in gtext for gtext in guide_texts)
+                    found = mp in full_doc_text
                     if not found and size == "XL":
-                        for _, cells in table_rows:
-                            for cell in cells:
-                                for cand in _extract_path_candidates_from_cell(cell):
-                                    prefix = cand.rstrip("*").rstrip("/")
-                                    if prefix and (mp == prefix or mp.startswith(prefix + "/")):
-                                        found = True
-                                        break
-                                if found:
-                                    break
-                            if found:
-                                break
-                        if not found:
-                            for _, gtxt in guide_list_rows:
-                                for cand in _extract_path_candidates_from_cell(gtxt):
-                                    prefix = cand.rstrip("*").rstrip("/")
-                                    if prefix and (mp == prefix or mp.startswith(prefix + "/")):
-                                        found = True
-                                        break
-                                if found:
-                                    break
+                        found = _matches_xl_prefix(mp, non_code_raw_lines)
                     if not found:
                         missing_paths.append(mp)
                 if missing_paths:
@@ -2112,9 +2214,43 @@ def lint_pr_briefing(
                         severity="fail",
                         line=1,
                         snippet=", ".join(missing_paths[:5]),
-                        message=f"triage-json の must_read ファイルが読む順番表・ガイドから欠落しています: {', '.join(missing_paths)}",
-                        suggestion="すべての must_read ファイルを理解順の読む順番ガイドへ追加してください。",
+                        message=f"triage-json の must_read ファイルが解説本文（<details>内を含む）から欠落しています: {', '.join(missing_paths)}",
+                        suggestion="最優先ファイルは初期表示の番号付きリストへ、残りの must_read は <details> 内に記載して全件網羅してください。",
                     )
+
+                any_must_outside = any(mp in outside_text for mp in must_read_paths)
+                xl_chunk_outside = size == "XL" and (
+                    bool(XL_CHUNK_OVERVIEW_RE.search(outside_text))
+                    or any(_matches_xl_prefix(mp, [ln for _, ln in outside_lines]) for mp in must_read_paths)
+                )
+                if not any_must_outside and not xl_chunk_outside:
+                    _add_finding(
+                        findings,
+                        rule_id="BR012_READING_GUIDE_COVERAGE",
+                        severity="fail",
+                        line=1,
+                        snippet="no must_read outside <details>",
+                        message="初期表示（<details>外）に must_read ファイル（または Size XL のチャンク目次）が 1 件も表示されていません。",
+                        suggestion="最優先の核心ファイル 1〜5 件を `1. path ...` の番号付きリスト（Size XL はチャンク目次）として <details> 外に配置してください。",
+                    )
+
+                # 番号付き1行リスト（第一級）＋テーブル行から理解順チェック
+                table_rows = _extract_table_rows_outside_details(non_code_raw_lines, details_ranges)
+                guide_list_rows = _extract_reading_guide_list_rows(non_code_raw_lines, details_ranges)
+                numbered_outside_rows: List[Tuple[int, str]] = [
+                    (ln, txt.strip())
+                    for ln, txt in outside_lines
+                    if re.match(r"^\s*\d+[.)]\s+", txt)
+                ]
+                seen_entry_lines: Set[int] = set()
+                guide_entries: List[Tuple[int, str]] = []
+                for ln, txt in sorted(
+                    [(ln, " | ".join(cells)) for ln, cells in table_rows] + guide_list_rows + numbered_outside_rows,
+                    key=lambda item: item[0],
+                ):
+                    if ln not in seen_entry_lines:
+                        seen_entry_lines.add(ln)
+                        guide_entries.append((ln, txt))
 
                 ordered_paths: List[str] = []
                 first_guide_line = guide_entries[0][0] if guide_entries else 1
@@ -2178,6 +2314,7 @@ def lint_pr_briefing(
             raw_lines=raw_lines,
             badge_mode=badge_mode,
             findings=findings,
+            mode=mode,
         )
 
     findings.sort(key=lambda item: (item["line"], item["rule_id"]))
@@ -2191,6 +2328,7 @@ def lint_pr_briefing(
         "schema_version": SCHEMA_VERSION,
         "status": status,
         "size": size,
+        "mode": mode,
         "badge_mode": badge_mode,
         "counts": counts,
         "metrics": {
@@ -2215,7 +2353,7 @@ def render_text_report(result: Dict[str, Any]) -> str:
     c = result["counts"]
     m = result["metrics"]
     lines = [
-        f"PR Briefing Lint: {result['status']} (size={result['size']}, badge_mode={result['badge_mode']})",
+        f"PR Briefing Lint: {result['status']} (size={result['size']}, mode={result.get('mode', 'default')}, badge_mode={result['badge_mode']})",
         f"Counts: fail={c['fail']}, warn={c['warn']}, info={c['info']}",
         (
             f"Metrics: overview={m['overview_lines']} lines/{m['overview_chars']} chars (substance={m['overview_substance_chars']}), "
@@ -2278,6 +2416,7 @@ def _run(argv: Optional[List[str]]) -> int:
         triage_data=triage_data,
         badge_mode=args.badge_mode,
         use_yomiyasu=args.yomiyasu_lint,
+        mode=args.mode,
     )
 
     if args.json:

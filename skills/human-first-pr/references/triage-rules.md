@@ -1,6 +1,6 @@
 # Step 1–2: PR 取得・3 階層トリアージ・ボイラープレート濾過辞書
 
-本ドキュメントは、`3-Step PR Comprehension Pipeline（取得 → 仕分け → Chat図解解説）` の Step 1（PR 情報・差分の取得）および Step 2（ノイズ隔離・ボイラープレート濾過・規模判定）の判定基準を定義する正本である。本スキルは 100% Read-Only であり、リポジトリのコード変更や PR 自体の作成・更新は一切行わない。
+本ドキュメントは、`human-first-pr` の全モード（既定 / `--extend` / `--html` / `--extend --html`）で共通実行する Step 1（PR 情報・差分の取得）および Step 2（ノイズ隔離・ボイラープレート濾過・規模判定）の判定基準を定める正本である。対象リポジトリに対しては全モードで 100% Read-Only であり、リポジトリのコード変更・コミット・PR 作成/更新は一切行わない。
 
 ## 目次
 
@@ -24,6 +24,10 @@
 | **① GitHub PR 直接取得** | `--pr <number\|url>` | 読み取り専用の `gh pr view <pr> --json number,title,url,baseRefName,headRefName,additions,deletions` と `gh pr diff <pr>` を実行し、ローカルへチェックアウトせずに unified diff を直接解析する。すでに出されている GitHub PR を解説するときの標準経路。 |
 | **② ローカル Git 差分** | `[--base <ref>] --mode {committed,working,all}` | 手元の Git リポジトリから差分を取得して解析する。ローカルにチェックアウト済みの PR ブランチや作業中の差分を解説するときに使う。 |
 | **③ Unified Diff パッチ入力** | `--patch-file <path\|->` | `.patch` / `.diff` ファイル（`-` の場合は標準入力）を直接パースする。対象リポジトリが手元にない環境や、外部から渡された差分テキストを解説するときに使う。 |
+
+- **共通オプトイン出力 `--save-diff <path>`（主に `--html` モードで使用）**:
+  - 上記 3 経路のいずれでも `--save-diff <path>` を指定すると、解析に使用した exact な unified diff（ローカル `working` / `all` 時の未追跡 `?` ファイル合成差分を含む UTF-8 テキスト）を指定パスへ保存する（親ディレクトリは自動作成）。
+  - 保存先は必ず OS 一時領域（例: `/tmp/hfpr-work-$$.diff`）とし、対象リポジトリ内へは書き込まない。`build_html_briefing.py show` / `render` はこの保存済み diff を再利用する。
 
 ローカル Git 経路（経路 ②）における `--mode` の比較範囲は次のとおりである。
 
@@ -57,7 +61,7 @@
 | キー | 内容と確認ポイント |
 |---|---|
 | `schema_version` / `meta` | スキーマ版、`source_type`（`"github_pr"` / `"git"` / `"patch_file"`）、`pr`（`--pr` 時は `{number, title, url, base_ref, head_ref}`、それ以外は `null`）、解決済み `base_ref`・`head_ref`・`merge_base_sha`・`mode` |
-| `summary` | `total_*`（見かけ総差分）、`effective_*`（`must_read` + `skim` 合算）、各区分の件数と行数、`noise_ratio_pct`、`provisional_size`（仮サイズ）、`size_reasons`、`special_case`、`layers_touched`、`estimated_review_minutes`（`min`/`max`） |
+| `summary` | `total_*`（見かけ総差分）、`effective_*`（`must_read` + `skim` 合算）、各区分の件数と行数、`noise_ratio_pct`、`provisional_size`（仮サイズ）、`size_reasons`、`special_case`、`layers_touched`、`languages_detected`（実質ファイルの拡張子から決定論的に抽出した主要言語リスト。`--extend` で `PERSONAL_MEMORY.md` 照合に活用）、`risk_notes`（Size S 維持時に添える 1 行リスク注記）、`estimated_review_minutes`（`min`/`max`） |
 | `warnings` | `SUSPECTED_MANUAL_GEN_EDIT`、`NON_DEPENDENCY_MANIFEST_CHANGE`、`LOCKFILE_WITHOUT_MANIFEST`、`TEST_SKIP_OR_ASSERTION_REMOVAL` 等 |
 | `dependencies` | マニフェスト別の `added` / `updated` / `removed` パッケージ一覧、`non_dependency_changes` |
 | `files` | `must_read` / `skim` / `safe_to_skip` のファイル配列（`path`, `status`, `added`, `deleted`, `layer`, `reason`, `flags` — `boilerplate_heavy` 等を含む） |
@@ -67,14 +71,15 @@
 
 `pr_diff_triage.py` はファイルパスと統計量から仮分類・仮サイズを算出する。最終的な解説構成を決める際は、必ず実際の Diff を読んで以下の 5 点を判定・上書きする。
 
-1. **微小な 1 行定数・閾値のリスク変更**:
-   - 例: `src/config/timeout.ts` の `3000` → `30` のような 1 行変更は統計上は極小でも本番影響が大きいため、`must_read` へ引き上げ、安易に Size S へ丸めず影響範囲を解説する。
+1. **微小な 1 行定数・閾値や軽微な `risk_path` 変更の扱い（認知負荷抑制）**:
+   - `effective_files <= 2` かつ `effective_lines < 30` かつハード昇格警告（`SUSPECTED_MANUAL_GEN_EDIT`、`TEST_SKIP_OR_ASSERTION_REMOVAL`、`MIGRATION_FILE`）がない場合は、**`risk_path` 該当だけを理由に Size M へ強制昇格しない**。`Size S` の軽快なフォーマットを保ったまま、1 行のリスク注記（`summary.risk_notes` および実 Diff 確認による影響範囲 1 行）を添えて伝える。
+   - 一方、複数レイヤー横断や本番影響が大きい定数・権限境界変更（例: タイムアウト `3000` → `30` や認可条件の広範な書き換え）で構造図解が不可欠と AI が判断した場合のみ Size M へ引き上げる。
 2. **1 ファイル内の複数責務混在と実質単一変更**:
    - 1〜2 ファイルかつ 30 行未満でも、1 ファイル内に認証・DB・UI 境界の変更が混在していれば複数レイヤー扱い（Size M）へ引き上げて図解する。
    - 逆に、型定義と実装の 2 ファイル構成で実質的に単一の小修正であれば Size S を維持してよい。
    - `.github/workflows/` は安全のため初期分類が `must_read` になるが、権限・秘密情報・デプロイ条件・CI ゲートを変えない 1〜2 ファイル 30 行未満の軽微修正なら AI 判断で Size S として解説できる。
 3. **テストの `.skip` 追加やアサーション削除の検知**:
-   - テストファイルで `.skip` / `@unittest.skip` / `pytest.mark.skip` の追加やアサーション削除のみ（`TEST_SKIP_OR_ASSERTION_REMOVAL`）がある場合、`skim` から `must_read` へ強制昇格し、`## 注意・確認ポイント` で明示する。
+   - テストファイルで `.skip` / `@unittest.skip` / `pytest.mark.skip` の追加やアサーション削除のみ（`TEST_SKIP_OR_ASSERTION_REMOVAL`）がある場合、`skim` から `must_read` へ強制昇格し、`### 要注意` で明示する。
 4. **外部スキーマ由来再生成の確認**:
    - リポジトリ内にスキーマ元ファイルがなく `SUSPECTED_MANUAL_GEN_EDIT` 警告が出た場合でも、Diff 本文から外部 API スキーマ等に基づく正当な機械再生成と確認できたときに限り `Safe-to-Skip` 扱いへ戻し、`<details>` 内に再生成元を 1 行明記する。実際に手書き改変が混ざっている場合は `must_read` を維持し警告する。
 5. **依存パッケージの導入・更新理由の抽出**:
@@ -107,7 +112,7 @@ AI が作成した PR や大規模 PR では、本質的なロジック変更の
 
 ### 4.2 解説時のナビゲーション書式
 
-`boilerplate_heavy` が付いたファイルであっても、内部に重要な変更が含まれる限りファイルごと `Safe-to-Skip` に隠してはならない。`🧠 Must-Read` または `👀 Skim` の表に残した上で、「注目箇所・読み方メモ」欄で行レンジを切り分けて案内する。
+`boilerplate_heavy` が付いたファイルであっても、内部に重要な変更が含まれる限りファイルごと `Safe-to-Skip` に隠してはならない。`### 最初に見る箇所（Must-Read）` の番号付き 1 行リスト（または `👀 Skim` の `<details>` 内）に残した上で、本質ロジックと流し読み範囲の行レンジを切り分けて案内する。
 
 - **良い案内例**:
   - `L15〜L48 の署名検証と有効期限の境界判定だけ読めば十分です。L49〜L92 は定型的なエラー型ラッパーとログ整形のため流し読みで問題ありません`
@@ -123,8 +128,8 @@ AI が作成した PR や大規模 PR では、本質的なロジック変更の
 
 | 点検観点 | 具体的な食い違いの例 | Chat 解説での扱い |
 |---|---|---|
-| **1. 説明文の過剰主張・実装漏れ** | PR 本文には「タイムアウトと再試行上限を追加」とあるが、実 Diff には再試行回数しかなくタイムアウト設定がない | `## 注意・確認ポイント` で「PR 説明文ではタイムアウト追加と記載されていますが、実際の差分には含まれていません」と事実を対比して示す |
-| **2. 説明文にないサイレント変更** | PR 本文では「軽微な整理」とされているが、実 Diff で認可条件・デフォルト値・DB カラム制約・依存パッケージが変わっている | 見落とされないよう `## 全体像` と `## 主な変更ポイントと設計判断` の表舞台へ引き上げて解説する |
+| **1. 説明文の過剰主張・実装漏れ** | PR 本文には「タイムアウトと再試行上限を追加」とあるが、実 Diff には再試行回数しかなくタイムアウト設定がない | `### 要注意` で「PR 説明文ではタイムアウト追加と記載されていますが、実際の差分には含まれていません」と事実を対比して示す |
+| **2. 説明文にないサイレント変更** | PR 本文では「軽微な整理」とされているが、実 Diff で認可条件・デフォルト値・DB カラム制約・依存パッケージが変わっている | 見落とされないよう `## 全体像` と `### 最初に見る箇所（Must-Read）`（必要に応じ `### 要注意`）の表舞台へ引き上げて解説する |
 | **3. 未検証テスト主張の鵜呑み** | PR 本文で `- [x] 全テスト通過` と書かれているが、エージェント自身は未実行、またはテストに `.skip` が追加されている | 作成者の `[x]` を自分の確認結果として転記しない（`BR006`）。「PR 説明文ではテスト通過と記載されていますが、手元での実行結果は未確認です」と切り分ける |
 | **4. 抽象クリシェによる曖昧化** | PR 本文が「堅牢性を向上」「包括的なエラー処理」などの抽象語で書かれている | そのまま引用せず、実 Diff から読み取った具体的な例外型・条件・返却ステータスへ言い換えて解説する（`BR005`） |
 
@@ -136,10 +141,10 @@ AI が作成した PR や大規模 PR では、本質的なロジック変更の
 
 | Size | 判定条件（実質コード基準） | Chat 解説の出力方針 |
 |---|---|---|
-| **Size S** | `effective_files <= 2` かつ `effective_lines < 30` かつ 単一機能レイヤー（`risk_path` や `SUSPECTED_MANUAL_GEN_EDIT` を含まない） | **言葉中心の簡潔解説**（テンプレート正本は `SKILL.md`）。Mermaid 図・Scope バナー・Markdown 表・`<details>` は一切出力せず（`BR003`）、背景・変更内容・挙動変化・確認ポイントを文章と箇条書きで丁寧に説明する。依存追加がある場合は理由 1 行を添える。 |
-| **Size M** | Size S を超え、`effective_files <= 10` かつ `effective_lines <= 300`（または 30 行未満でも複数レイヤー横断・リスク領域を含む） | **標準 Chat 図解解説**。全体像＋Scope バナー、仕組み・処理フロー図解（1〜2 図＋前後の言語解説）、主な変更ポイント、理解順の読む順番ガイド、必要時の注意・確認ポイントを出力する。 |
-| **Size L** | Size S/M を超え、`effective_files <= 20` かつ `effective_lines <= 600` | **フル Chat 図解解説**。構造変化と処理フローの図解＋丁寧な言語解説、設計判断の比較、行レンジ・ボイラープレート読み飛ばしメモ付きの読む順番ガイド、`<details>` 折りたたみ、注意・確認ポイントを出力する。 |
-| **Size XL** | `effective_lines > 600` または `effective_files > 20` または `estimated_review_minutes.max > 45` または（機能レイヤー数 `>= 4` かつ `effective_lines > 400`）※純削除 PR は除外 | **分割読解ガイド（Reading Chunks）付き Chat 図解解説**。すでに出されている巨大 PR を作り直させる提案は行わず、人間が段階的に読み進められるようテーマ別・チャンク別の読解順序を編成して案内する（Mermaid はモジュール単位に集約し 10 ノード以下厳守）。 |
+| **Size S** | `effective_files <= 2` かつ `effective_lines < 30` かつ 単一機能レイヤー かつ ハード昇格警告なし（`SUSPECTED_MANUAL_GEN_EDIT` / `TEST_SKIP_OR_ASSERTION_REMOVAL` / `MIGRATION_FILE` なし。※軽微な `risk_path` のみでは Size M へ昇格せず `Size S`＋1 行リスク注記を維持） | **10〜20 秒で読める超簡潔解説**（既定モード）。結論 1〜2 文＋見る箇所 1〜2 行（＋リスク注記・依存理由・確認点があれば各 1 行）。Mermaid 図・Scope バナー・ワイド表は出力しない（`BR003`）。※`--extend` 時は深掘り解説と表を許可、`--html` 時は簡潔な 2 ペイン HTML を生成。 |
+| **Size M** | Size S を超え、`effective_files <= 10` かつ `effective_lines <= 300`（または 30 行未満でも複数レイヤー横断・ハード警告あり） | **10 秒トップ＋段階開示（`<details>`）**。結論＋Before/After 2 行、必要時の Scope 1 行、Hero 図 1 枚（6〜8 ノード以内）＋1〜2 行キャプション、`Must-Read` 1 行番号リスト、要注意（該当時のみ）、残りは `<details>` へ格納する。 |
+| **Size L** | Size S/M を超え、`effective_files <= 20` かつ `effective_lines <= 600` | Size M と同骨格＋設計の決め手 1 行。設計比較表・補足 2 図目・`Skim`/`Safe-to-Skip` は `<details>` へ折りたたみ、初期視認量を低く保つ。 |
+| **Size XL** | `effective_lines > 600` または `effective_files > 20` または `estimated_review_minutes.max > 45` または（機能レイヤー数 `>= 4` かつ `effective_lines > 400`）※純削除 PR は除外 | **全体地図＋チャンク別折りたたみ読解**。初期表示は結論 2 文＋Scope 1 行＋全体モジュール地図 1 枚＋要注意＋チャンク目次（2〜4 行）のみとし、各 Reading Chunk の詳細ファイル一覧は個別の `<details>` へ格納する。 |
 
 ### 6.1 Size XL 時の「分割読解ガイド（Reading Chunks）」編成ルール
 
@@ -158,6 +163,6 @@ AI が作成した PR や大規模 PR では、本質的なロジック変更の
 | `special_case` / パターン | 判定条件 | Chat 解説の出力ルール |
 |---|---|---|
 | **差分 0 件** (`empty_diff`) | 比較対象の差分が 0 行 | 差分が 0 件である旨と、指定した `--base` / `--mode` / PR 番号の確認ポイントのみを簡潔に案内する（図表は出力しない）。 |
-| **Docs / 設定のみ PR** (`docs_or_config_only`) | `*.md`, `*.mdx`, `docs/**`, リンター/ビルド設定等のみ変更 | Docs のみで `1〜2 ファイル かつ < 50 行` なら **Size S**、`>= 3 ファイル または >= 50 行` なら **Size M**（概念整理や構成変更がある場合のみ図解＋読む順番ガイド）。`.github/workflows/**`, `Dockerfile` 等の CI / 本番基盤変更は `Safe-to-Skip` には絶対に入れず、権限・秘密情報・ゲート変更がない単一ジョブの小修正（`1〜2 ファイル・< 30 行`）のみ **Size S** 可、それ以外は **Size M** として `flowchart LR` 等でジョブ依存・発火条件を図解解説する。 |
-| **自動生成 / Lockfile 更新のみ PR** (`skip_only`) | 実質コード 0 行で `safe_to_skip` のみ変更 | 手動改変疑いがなければ **Size S 相当**（更新パッケージ名や再生成元・背景理由・確認ポイントのみを言葉で解説。対象ファイルが多く一覧を折りたたみたい場合のみ Size M 扱いで `<details>` を使用可）。手動改変疑い（`SUSPECTED_MANUAL_GEN_EDIT`）がある場合は **Size M** とし、`## 注意・確認ポイント` で該当箇所を警告する。 |
+| **Docs / 設定のみ PR** (`docs_or_config_only`) | `*.md`, `*.mdx`, `docs/**`, リンター/ビルド設定等のみ変更 | Docs のみで `1〜2 ファイル かつ < 50 行` なら **Size S**、`>= 3 ファイル または >= 50 行` なら **Size M**（概念整理や構成変更がある場合のみ図解＋最初に見る箇所リスト）。`.github/workflows/**`, `Dockerfile` 等の CI / 本番基盤変更は `Safe-to-Skip` には絶対に入れず、権限・秘密情報・ゲート変更がない単一ジョブの小修正（`1〜2 ファイル・< 30 行`）のみ **Size S** 可、それ以外は **Size M** として `flowchart LR` 等でジョブ依存・発火条件を図解解説する。 |
+| **自動生成 / Lockfile 更新のみ PR** (`skip_only`) | 実質コード 0 行で `safe_to_skip` のみ変更 | 手動改変疑いがなければ **Size S 相当**（更新パッケージ名や再生成元・背景理由・確認ポイントのみを言葉で解説。対象ファイルが多く一覧を折りたたみたい場合のみ `<details>` を使用可）。手動改変疑い（`SUSPECTED_MANUAL_GEN_EDIT`）がある場合は **Size M** とし、`### 要注意` で該当箇所を警告する。 |
 | **大量削除のみ PR** (`deletion_heavy`) | `deleted / effective_lines >= 0.8` かつ `added <= 30` | 削除は読解コストが低いため Size XL 扱いにしない。`1〜2 ファイル・< 30 行`（リスク領域なし）は **Size S**、`<= 10 ファイル かつ <= 300 行` は **Size M**、それ以上は **Size L** とし、Scope バナーの `+N行 / -M行`（客観事実）とともに「なぜ削除して安全か（残存参照の有無・公開 API や DB への影響）」を中心に解説する。 |
