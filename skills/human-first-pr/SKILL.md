@@ -157,7 +157,7 @@ description: すでに出されている Pull Request（PR番号・URL・ロー�
 
 ### Step 4: Chat 理解度確認クイズ（`--extend` / `--extend --html` のみ）
 
-- [references/extend-guide.md](references/extend-guide.md) §5 に従い、実 Diff 箇所に紐づく理解度確認クイズを **常に Chat 上で** 実施する（Size S=2 問、M=3 問、L/XL=4 問・上限 5 問、既定は 1 問ずつ対話・`Q1/N:` 表記、誤答時は別角度で再解説し最大 1 回再確認）。
+- [references/extend-guide.md](references/extend-guide.md) §5 に従い、実 Diff 箇所に紐づく理解度確認クイズを **常に Chat 上で** 実施する（Size S=2 問、M=3 問、L/XL=4 問・上限 5 問、既定は 1 問ずつ対話・`Q1/N:` 表記、誤答時は別角度で再解説し最大 1 回再確認）。回答方式は `PERSONAL_MEMORY.md` のレベル感に連動させる（`L0`〜`L1`［ほとんど知らない〜少し知っている］は選択式のみで理解優先、`L2`〜`L3`［知っている］は選択式と記述式の混合、`L4`［マスター］は記述式のみ）。
 - Chat 単体の `--extend` では Step 3A 出力末尾に `---` で区切って即座に `Q1/N:` を提示する。`--extend --html` ではユーザーの読了合図後に `Q1/N:` を開始する。
 
 ### Step 5: 終了処理（Memory 更新 ＆ 一時 HTML 破棄）

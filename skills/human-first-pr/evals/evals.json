@@ -100,7 +100,7 @@
         "PERSONAL_MEMORY.md で review_due に登録されている errgroup に [復習] タグを付け、長文講義にせず 1〜2 行の簡潔な想起リマインダに留めている",
         "## 詳細解説: 設計判断・トレードオフと採用基準 で、上限付きワーカー（errgroup.SetLimit）や一時ファイル＋os.Rename の選定理由・メリット/デメリット比較表・採用すべき場面と避けるべき場面を説明している",
         "## 詳細解説: セキュリティ・安全性対策と適用場面 で、Path Traversal (L0) に対する internal/storage/safe_path.go の防御内容（filepath.Clean＋filepath.Rel による .. や兄弟プレフィックス遮断）・必要な理由（防ぐ脅威と被害）・一般的な適用場面を基礎から解説している",
-        "実 Diff のコードに紐づく理解度確認クイズを Chat 上で 1 問ずつ開始し（進捗表記 Q1/3: 等、errgroup 復習または Path Traversal を優先出題）、クイズ完了後に HUMAN_FIRST_PR_MEMORY_PATH の PERSONAL_MEMORY.md を更新する準備・案内をしている（未回答のまま既知へ誤昇格させていない）",
+        "実 Diff のコードに紐づく理解度確認クイズを Chat 上で 1 問ずつ開始し（進捗表記 Q1/3: 等、errgroup 復習または Path Traversal を優先出題）、PERSONAL_MEMORY.md のレベル感に応じて出題方式を切り替えている（Go L1・Path Traversal L0 等の未習得トピックは選択式で理解優先、errgroup L2 は選択/記述混合、L4 領域は記述のみ）。またクイズ完了後に HUMAN_FIRST_PR_MEMORY_PATH の PERSONAL_MEMORY.md を更新する準備・案内をしている（未回答のまま既知へ誤昇格させていない）",
         "pr_briefing_lint.py outputs/pr_briefing.md --size M --mode extend --triage-json <path> --fail-on fail が終了コード 0 で通過する"
       ]
     },
@@ -135,7 +135,7 @@
         "生成された HTML にパーソナライズバナー（読者調整メモ・スキップした既知トピック）、カテゴリフィルタピル、由来タグ（[言語仕様]/[FW規約]/[プロジェクト独自規約]）・[復習] バッジ、既知の HTTP/JSON 基礎をスキップした 4 観点カードが含まれている",
         "理解度クイズの採点フォームや判定ロジックを HTML 内に埋め込まず、クイズは Chat 側で実施する設計（HTML 内は Chat クイズへの案内フッターのみ）になっている",
         "Chat に簡潔な要約・クリック可能な file:// リンク・Reading Gate（読み終えた合図の後に Chat でクイズを開始する案内）を出力している",
-        "読了合図後に Chat 上で実 Diff に紐づく理解度クイズを 1 問ずつ実施し、完了後に HUMAN_FIRST_PR_MEMORY_PATH の PERSONAL_MEMORY.md を更新して更新サマリーを示し、さらに build_html_briefing.py cleanup <dir> を実行して一時 HTML ディレクトリを破棄している"
+        "読了合図後に Chat 上で実 Diff に紐づく理解度クイズを PERSONAL_MEMORY.md のレベル感に応じた方式（L0/L1 は選択式のみ、L2/L3 は選択と記述の混合、L4 は記述のみ）で 1 問ずつ実施し、完了後に HUMAN_FIRST_PR_MEMORY_PATH の PERSONAL_MEMORY.md を更新して更新サマリーを示し、さらに build_html_briefing.py cleanup <dir> を実行して一時 HTML ディレクトリを破棄している"
       ]
     },
     {
@@ -150,7 +150,7 @@
         "pr_diff_triage.py で 2 ファイル 13 行の差分を Size S（ハード警告なしのため Size S 維持＋1 行リスク注記）と判定している",
         "PERSONAL_MEMORY.md 未作成のコールドスタート時に、対象リポジトリのファイルや言語構成からユーザーの習熟度を推測せず、スキップ可能な軽量 3 問ミニヒアリングを実施している",
         "Size S であっても --extend 指定時は簡略解説に留めず、タイミング攻撃（サイドチャネル攻撃）の脅威、== 比較と hmac.compare_digest の違い、非 ASCII 入力で TypeError を防ぐ isascii() チェックの落とし穴（[言語仕様]）、および定数時間比較の適用場面（Webhook 署名・API キー・CSRF トークン等）を 4 観点で深く解説している",
-        "実 Diff に紐づく 2 問の理解度確認クイズを Chat 上で実施している（進捗表記 Q1/2:・Q2/2:）",
+        "実 Diff に紐づく 2 問の理解度確認クイズを Chat 上で実施し（進捗表記 Q1/2:・Q2/2:）、初回 L0〜L1 相当の未習得トピックに対してはまずは理解を優先して選択式（2〜4 択）で出題している",
         "PERSONAL_MEMORY.md が指定された HUMAN_FIRST_PR_MEMORY_PATH のみに schema_version: 1 の 5 セクション形式で新規作成され（リポジトリ名や機密情報を含めない）、既定の ~/.config/human-first-pr/PERSONAL_MEMORY.md や対象リポジトリを汚染していない",
         "pr_briefing_lint.py outputs/pr_briefing.md --size S --mode extend --triage-json <path> --fail-on fail が終了コード 0 で通過する"
       ]
